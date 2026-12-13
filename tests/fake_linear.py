@@ -6,11 +6,15 @@ It never parses GraphQL: the adapter names every operation (`query FactoryIssue`
 error, so a misspelt name fails loudly. Pages are deliberately small (comments
 3, history 2, labels 4, issues 3) so the adapter's paging is exercised.
 
+Every query is scored the way Linear documents its complexity (see
+complexity()), and one over Linear's per-query limit is refused with Linear's
+"Query too complex" error, so a query that would fail on Linear fails here.
+
 The signed upload URL that `fileUpload` returns points back at this server
 (`PUT /upload/<token>`), which checks what Linear's storage would: the exact
 headers it handed out, the exact size, and no Authorization header.
 """
-import json, threading, uuid
+import json, re, threading, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -35,6 +39,60 @@ LOG = []
 STATE = {}
 
 
+# Linear's documented complexity rule: a scalar field costs 0.1, an object 1,
+# and a connection multiplies what's inside it by its page size (`first`, or
+# 50 when the query gives none). A query over MAX_COMPLEXITY is refused.
+CONNECTIONS = {"teams", "states", "issueLabels", "labels", "comments", "history", "issues", "children"}
+MAX_COMPLEXITY = 10000
+DEFAULT_PAGE = 50
+
+
+def complexity(query):
+    """The query's complexity points by Linear's rule. Knows only what the
+    factory's queries use: fields, arguments (skipped, but for `first: N`) and
+    nested selections; no fragments or aliases."""
+    body = query[query.index("{"):]
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*|-?\d+|[{}():,!\[\]]|\"(?:[^\"\\]|\\.)*\"", body)
+    pos = 0
+
+    def args():
+        nonlocal pos
+        first, depth = None, 0
+        while True:
+            t = tokens[pos]
+            if t == "(":
+                depth += 1
+            elif t == ")":
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    return first
+            elif depth == 1 and t == "first" and tokens[pos + 1] == ":" and tokens[pos + 2].lstrip("-").isdigit():
+                first = int(tokens[pos + 2])
+            pos += 1
+
+    def selection():
+        nonlocal pos
+        assert tokens[pos] == "{"
+        pos += 1
+        cost = 0.0
+        while tokens[pos] != "}":
+            name = tokens[pos]
+            pos += 1
+            first = args() if pos < len(tokens) and tokens[pos] == "(" else None
+            if pos < len(tokens) and tokens[pos] == "{":
+                inner = 1 + selection()
+                if name in CONNECTIONS:
+                    inner *= first if first is not None else DEFAULT_PAGE
+                cost += inner
+            else:
+                cost += 0.1
+        pos += 1
+        return cost
+
+    return selection()
+
+
 def stamp():
     """Now, the way Linear writes it: 2026-12-13T01:02:03.456Z."""
     t = datetime.now(timezone.utc)
@@ -51,6 +109,7 @@ def reset():
         "rate_limit": 0,   # answer the next n calls with HTTP 429 + RATELIMITED
         "upload_fail": 0,  # answer the next n uploads with HTTP 403
         "create_status": "Backlog",
+        "complexity": {},  # operation name → the highest complexity it was sent with
     })
 
 
@@ -313,6 +372,11 @@ class H(BaseHTTPRequestHandler):
                                                "extensions": {"code": "RATELIMITED"}}]}, [("Retry-After", "0")])
         if not op or f" {op}" not in query.split("{", 1)[0] + " ":
             return self.send(200, {"errors": [{"message": f"operationName {op!r} isn't the query's name"}]})
+        cost = complexity(query)
+        STATE["complexity"][op] = max(cost, STATE["complexity"].get(op, 0))
+        if cost > MAX_COMPLEXITY:
+            return self.send(400, {"errors": [{"message": "Query too complex",
+                                               "extensions": {"code": "INPUT_ERROR", "complexity": cost}}]})
         for f in STATE["faults"]:
             if f["op"] == op:
                 if f["skip"]:

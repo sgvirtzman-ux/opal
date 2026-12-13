@@ -283,5 +283,20 @@ except tracker.TrackerError as e:
     refused = "### Factory" in str(e)
 check("a factory comment without the ### Factory heading is refused", refused)
 
+# ---------- query complexity: Linear refuses a query over 10,000 points
+sent = dict(fl.STATE["complexity"])  # the highest score of each operation the factory sent above
+worst = max(sent.items(), key=lambda kv: kv[1])
+check("every operation the factory sent stays well under Linear's limit (under a tenth of it)",
+      len(sent) >= 14 and worst[1] < fl.MAX_COMPLEXITY / 10, (worst, sorted(sent)))
+TOO_BIG = """query FactoryTeam($key: String!) {
+  teams(filter: {key: {eq: $key}}) { nodes { id key name states(first: 250) { nodes { id name type } } } } }"""
+try:
+    t._gql("FactoryTeam", TOO_BIG, {"key": "ENG"})
+    refused = ""
+except tracker.TrackerError as e:
+    refused = str(e)
+check("a query over the limit (an unpaged teams around 250 states, as the team lookup once was) is refused as Linear does",
+      "Linear FactoryTeam: Query too complex" in refused, refused)
+
 srv.shutdown()
 check.finish()

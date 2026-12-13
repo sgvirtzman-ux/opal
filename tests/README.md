@@ -5,7 +5,8 @@ End-to-end suites for the factory's scripts. Each one runs the real
 
 - a Jira Cloud server (`fake_jira.py`), modeled on a real company-managed workflow;
 - a Linear GraphQL API (`fake_linear.py`) that dispatches on each operation's name, evaluates the
-  queue's issue filter, pages everything in small pages, and stands in for Linear's signed upload URL;
+  queue's issue filter, pages everything in small pages, scores every query by Linear's complexity rule
+  and refuses one over Linear's 10,000-point limit, and stands in for Linear's signed upload URL;
 - a `gh` CLI (`bin/gh`) that records every call;
 - local bare git repos standing in for the code host, with a teammate's clone that
   merges the factory's branches.
