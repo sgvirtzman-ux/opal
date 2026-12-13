@@ -18,7 +18,7 @@ skim a job on the dashboard and read the detail only where it matters.
 
 | Piece | File | Job |
 |---|---|---|
-| Queue | Issues labeled `factory`, in GitHub Issues or Jira Cloud | What to build. Anyone can file an issue; the label decides what runs. |
+| Queue | Issues labeled `factory`, in GitHub Issues, Jira Cloud or Linear | What to build. Anyone can file an issue; the label decides what runs. |
 | Tracker | `factory/lib/tracker.py` | The only code that talks to the issue tracker: the queue, issue text, comments, labels, and the hand-off after a merge. |
 | Code host | `factory/lib/codehost.py` | The only code that knows where the repo is hosted: GitHub PRs, or plain git with a hand-off to the team. |
 | Workspace | `factory/lib/workspace.py` | Which repos the factory builds: the one it lives in, or several clones in the folder it lives in. |
@@ -61,12 +61,12 @@ runs on your machine, on your Claude plan, when you start it. An issue can't
 start a Claude Code session by itself, and keeping it local means your
 worktrees, dev servers and dashboard are right there.
 
-**The tracker is pluggable; the code host isn't.** Issues can live in GitHub
-Issues or Jira Cloud, and `tracker` in `config.json` picks one. Everything the
+**The tracker is pluggable.** Issues can live in GitHub Issues, Jira Cloud or
+Linear, and `tracker` in `config.json` picks one. Everything the
 factory needs from a tracker is a handful of calls in `factory/lib/tracker.py`:
 list the queue, read an issue and its comments, comment, add and remove a
-label, file an issue, and hand an issue off after its PR merges. Both adapters
-return issues in one shape, so `factory/bin/job` doesn't know which it's
+label, file an issue, and hand an issue off after its PR merges. Every adapter
+returns issues in one shape, so `factory/bin/job` doesn't know which it's
 using. GitHub Issues closes an issue through the PR's `Closes #n`. On Jira
 the factory walks the team's own workflow: it takes issues from
 `ready_status`, moves them to `start_status` when intake accepts, and to
@@ -76,13 +76,39 @@ started job puts the issue back in `ready_status`, unless a person has moved
 it since. Each hand-off
 is one direct move, and a move the workflow refuses is a warning, not a
 failure: the job's state lives in `factory/jobs/`, not in Jira's status. Branches, PRs and merges stay
-on GitHub with `gh` either way. The Jira adapter uses the REST API v3 with
+with the code host either way. The Jira adapter uses the REST API v3 with
 Python's standard library, so there's still nothing to install. Jira's rich
 text is Atlassian Document Format (ADF), so the adapter converts the Markdown
 subset the agents write (headings, lists, quotes, code, bold, links) to ADF and
 flattens ADF back to text for `issue.md`. Factory comments carry a comment
 property, Jira's version of GitHub's hidden `<!-- factory -->` marker, so a
 reply from the author can be told apart from the factory's own question.
+
+Linear makes the same hand-offs as Jira: Jira and Linear share them in one
+`Workflow` class, and only the calls underneath differ. The Linear adapter
+uses Linear's GraphQL API with a personal API key, again with nothing to
+install. Linear needs less than Jira. Descriptions and comments are Markdown
+both ways, so there's nothing to convert. Any state can move to any other, so
+each hand-off is one move with no path to walk. A sub-issue is an issue with a
+parent, in the same workflow, so sub-issue mode (`tracker.subtasks`) takes the
+issue's states as its defaults. Three things work differently, each a choice:
+
+- **How the factory knows its own comments.** Linear keeps no hidden metadata
+  on a comment. A factory comment is therefore one from the factory's own
+  account that opens with the `### Factory` heading every factory comment
+  already carries, and the adapter refuses to post one without it. This is
+  the fallback the Jira adapter uses when a site drops comment properties.
+- **Labels.** Linear labels are things that must exist, and the adapter never
+  creates one. Labels are part of a team's vocabulary, so the operator makes
+  them, and `check-tracker` fails until they all exist.
+- **Reopens.** These need `reopened_status`. The queue decides from a cheap
+  per-issue flag whether to fetch an issue's history. On Linear, that flag can
+  only come from the issue's state, so with no reopened state, nothing reads
+  as reopened. A flag that guessed would either miss reopens without a word
+  or refile every new issue.
+
+A file a job delivers is uploaded to Linear's storage through a signed URL,
+then attached to the issue.
 
 **Git is the interface; a PR API is optional.** A pull request isn't a git
 feature: every host has its own PR API. The factory needs one only to open and
@@ -102,8 +128,8 @@ so `job merged` marks it by hand. PR creation moved from the builder into
 you use.
 
 **A reopened ticket is a new job.** QA tests what merged and sometimes sends it
-back: on Jira by moving the ticket to `reopened_status`, on GitHub by
-reopening the issue. If the ticket is still labeled `factory`, the queue
+back: on Jira or Linear by moving the ticket to `reopened_status`, on GitHub
+by reopening the issue. If the ticket is still labeled `factory`, the queue
 lists it again and `job create` starts a new job for it, linked to the
 finished one by `reopen_of`. It isn't another round of the old job because by
 then there is nothing left to resume: the old branch is merged and deleted,
@@ -122,14 +148,14 @@ The factory takes over a reopened ticket only when one of its own jobs worked
 on it. A ticket people built, reopened and labeled `factory`, belongs to its
 owner: its history, assignee and QA trail are theirs, and the factory's work
 on it should be its own ticket. So `job create` files a new ticket for the
-reopen, linked to the original (Jira's `link_type`; on GitHub, the body names
-it), labeled for the queue, and quoting the original's description and the
+reopen, linked to the original (Jira's `link_type`, Linear's `related`
+relation; on GitHub, the body names it), labeled for the queue, and quoting the original's description and the
 trusted comments that say why it was reopened. It takes the `factory` label
 off the original and comments there naming the new ticket, then starts the
 job on the new one. That comment is also the record a retry looks for, so a
 failure part way never files two. What counts as a
 reopen is "reopened after the latest job started": the tracker reports when
-(Jira's changelog, GitHub's issue events), and each job records the reopen it
+(Jira's changelog, Linear's issue history, GitHub's issue events), and each job records the reopen it
 was started for, so a ticket that sits in `Reopened` while its fix is built
 isn't picked up twice. A rejected job counts as finished too. The rejection
 pulled the `factory` label, so a ticket that's reopened after it and labeled
@@ -150,7 +176,7 @@ as `job feedback --from-issue`, and `job create` names anyone whose comments it
 left out.
 
 **One factory can serve many repos.** Work tracked in one place (a Jira
-project, say) often lands in several repos. Installing a factory per repo
+project or a Linear team, say) often lands in several repos. Installing a factory per repo
 would mean several queues fighting over one label, and an install in every
 repo. Instead the factory can live in the folder that holds the clones, with
 the repos listed in `config.json`. Each job still builds in exactly one repo:
@@ -199,8 +225,8 @@ code does. The gate checks names, types and sizes, and for a `files` job that
 the branch is untouched; it records a digest of the files and snapshots them
 into the round's folder. `job merge` refuses to hand over files whose digest
 isn't the one the last round reviewed, so what reaches the team is exactly
-what was approved. The hand-off goes where the team already looks: Jira gets
-the files as attachments (`-v2` and so on after a round of feedback), and
+what was approved. The hand-off goes where the team already looks: Jira and
+Linear get the files as attachments (`-v2` and so on after a round of feedback), and
 GitHub Issues, which has no attachment API, gets them as code blocks in the
 comment. The factory never merges a job with files, `both` included, because
 the code may need the script run first; a person runs one and merges the
@@ -401,10 +427,11 @@ failed append only warns, and the move is saved all the same. To read it:
 - Only issues labeled `factory` run, so the label is the trust boundary. On
   GitHub, labels need triage or write access. On Jira, the Edit Issues
   permission is enough to add one, so the boundary is only as tight as that
-  permission. A Jira workflow status that only a restricted group can move
-  issues into would be a tighter gate; it isn't built yet.
+  permission. On Linear, any member of the team can add one. A Jira workflow
+  status that only a restricted group can move issues into would be a tighter
+  gate; it isn't built yet.
 - Issue text reaches agents as quoted data in `issue.md`, with comments only
-  from the issue's author (the reporter, on Jira), the factory's operator and
+  from the issue's author (the reporter on Jira, the creator on Linear), the factory's operator and
   the accounts in `tracker.trusted_commenters`. It is never part of a prompt. Intake, which reads it first, has no shell.
 - Agents push only their job's own branch. On GitHub only `factory/bin/job
   merge` merges, through `gh pr merge`; in git mode the factory never merges.

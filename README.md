@@ -5,8 +5,8 @@
 
 # Software Factory for Claude Code
 
-A software factory that works through your issues, in GitHub Issues or Jira
-Cloud, on code hosted anywhere git runs. Label an issue `factory`, run
+A software factory that works through your issues, in GitHub Issues, Jira
+Cloud or Linear, on code hosted anywhere git runs. Label an issue `factory`, run
 `/factory run`, and agents decide whether it's worth building, write a spec,
 build it, test it with your own checks, and review it. On GitHub the approver
 opens and merges the pull request when it's sure and hands you the rest. On
@@ -32,7 +32,7 @@ that `checks.sh` passes on `main`.
 You need Claude Code 2.1.257 or later, `python3` 3.10 or later, and a git
 remote you can push to. For GitHub PRs or GitHub Issues you also need an
 authenticated [`gh`](https://cli.github.com/); for Jira, an Atlassian API
-token. If your project has pages, the builder and the UX and UI reviewers also
+token; for Linear, a personal API key. If your project has pages, the builder and the UX and UI reviewers also
 need the `agent-browser` CLI to look at them.
 
 ### Updating
@@ -87,7 +87,7 @@ approver (opus) ── APPROVE  → sync with main, gate again, then
                 │              GitHub: gh pr merge
                 │              git:    push, hand the branch to your team for a PR;
                 │                      the factory sees the merge in git history
-                │              (Jira: the issue moves to QA Ready, or your status)
+                │              (Jira, Linear: the issue moves to QA Ready, or your status)
                 │              Files (SQL, CSV): on the ticket for your team to run by hand;
                 │                      the factory never runs or merges them
                 └─ ESCALATE → issue labeled factory:needs-human, with the question
@@ -152,7 +152,7 @@ factory/
   bin/dashboard               serves dashboard.html on 127.0.0.1; /factory run starts it
   bin/update-check            is the reference newer than this install? /factory run asks first
   reference.json              the reference URL, branch and commit installed (the installer writes it)
-  lib/tracker.py              GitHub Issues or Jira Cloud: the queue, comments, labels
+  lib/tracker.py              GitHub Issues, Jira Cloud or Linear: the queue, comments, labels
   lib/codehost.py             GitHub PRs or plain git: how a job's change reaches main
   lib/workspace.py            one repo, or a workspace of several: where each job builds
   lib/shell.py                which bash runs the checks (Git Bash on Windows, never WSL)
@@ -164,7 +164,7 @@ factory/
 tools/safe-sqlcmd/            read-only SQL Server query helper that never prints credentials
 docs/assets/                  Opal logo lockups for this README (light and dark themes); floor/ has Opal Works screenshots
 examples/jobs/                finished jobs from a real run
-tests/                        end-to-end suites against fake Jira, gh and git hosts (python3 tests/run_all.py)
+tests/                        end-to-end suites against fake Jira, Linear, gh and git hosts (python3 tests/run_all.py)
 INSTALL.md                    instructions for the installing agent
 DESIGN.md                     how it works and why
 ```
@@ -214,8 +214,8 @@ a live database. Intake marks those `DELIVERABLE: files` (or `both`, when code
 changes too). The builder writes SQL scripts or data files, in run order with
 rollbacks, to the job's `deliverables/` folder; they're never committed. The
 gate checks them, the reviewers read them, and on approval the factory
-attaches them to the Jira ticket (or posts them in a comment on a GitHub
-issue) for your team to review and run by hand. To change them, comment on the
+attaches them to the Jira or Linear ticket (or posts them in a comment on a
+GitHub issue) for your team to review and run by hand. To change them, comment on the
 ticket and tell the factory with `/factory` to pick up the comments
 (`job feedback <n> --from-issue`). Close the ticket once they've run, and the
 factory finishes the job. A `both` job's PR waits for your team too: the
@@ -240,7 +240,7 @@ pushes and syncing with `main` are plain git in both modes.
   squash merge, tell the factory it's merged (`job merged`). Review comments
   from the PR can go back to the factory as feedback.
 
-## Where issues live: GitHub Issues or Jira
+## Where issues live: GitHub Issues, Jira or Linear
 
 `tracker` in `factory/config.json` picks where issues live.
 
@@ -258,6 +258,15 @@ pushes and syncing with `main` are plain git in both modes.
   as comments, and puts the issue key in each PR's title (`PROJ-12: ...`) so a
   Jira integration for your code host can link them. Issue ids look like `PROJ-12` everywhere:
   `/factory run PROJ-12`.
+- **Linear**: the same hand-offs on a Linear team's workflow (`Todo` →
+  `In Progress` → `In Review`, or your states), through Linear's GraphQL API
+  with a personal API key. Comments and descriptions are Markdown both ways.
+  You create the factory's labels in Linear once; `check-tracker` names any
+  that are missing. Linear moves an issue to any state directly, so there's no
+  path to configure, and with `subtasks` the factory tracks each job on a
+  sub-issue. Deliverable files are uploaded and attached to the issue. A
+  reopen needs a `reopened_status` state; without one, the factory doesn't
+  notice reopens. Issue ids look like `ENG-12`: `/factory run ENG-12`.
 
 ## Reading live data: safe-sqlcmd
 
@@ -460,6 +469,7 @@ They come from a test run on a small private calculator repo, with
 - Only issues labeled `factory` run. On GitHub, only people with triage or
   write access can add labels. On Jira, anyone who can edit an issue can, so
   check who has the project's Edit Issues permission before you turn it on.
+  On Linear, any member of the team can.
   Issue text reaches the agents as quoted data, never as their instructions.
 - The factory pushes only its jobs' own branches (`factory/<job-id>` unless
   you set `branch_format`) and never deploys. On GitHub it

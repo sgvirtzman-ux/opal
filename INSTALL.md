@@ -30,6 +30,12 @@ Ask the user where the factory's issues live:
   `Sprint Ready`), what the team moves it to when work starts (`In Progress`),
   and what it moves to when the work is done (`QA Ready`). Jira Data Center
   isn't supported.
+- **Linear**: a Linear team. Ask for the team key (the `ENG` in `ENG-12`)
+  and states from the team's workflow: where an issue waits when it's ready
+  for work (for example `Todo`), what the team moves it to when work starts
+  (`In Progress`), what it moves to when the work is done (`In Review`), and,
+  if QA sends failed work back, the state they move it to (`Reopened`).
+  Linear moves an issue to any state directly, so there's no path to walk.
 
 Then ask how finished work should reach the default branch:
 
@@ -52,7 +58,8 @@ Stop and tell the user if any of these fail:
   to it).
 - Its default branch exists on `origin` (`git ls-remote --heads origin <branch>`).
 - With GitHub PRs or GitHub Issues: `gh auth status` shows a user who can push
-  to the repo and manage its labels. In git mode with Jira, `gh` isn't needed.
+  to the repo and manage its labels. In git mode with Jira or Linear, `gh`
+  isn't needed.
 - `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
   If `config.json` sets an `effort` for any agent, it must be 2.1.329 or
   later: older versions can ignore the effort a named agent is spawned with.
@@ -83,6 +90,9 @@ Stop and tell the user if any of these fail:
 - For Jira: `JIRA_EMAIL` and `JIRA_API_TOKEN` are set in the environment
   Claude Code runs in (see **Jira credentials** in step 2). Never ask the user
   to paste the token into the chat.
+- For Linear: `LINEAR_API_KEY` is set in the environment Claude Code runs in
+  (see **Linear credentials** in step 2). Never ask the user to paste the key
+  into the chat.
 
 Warn the user, but carry on, if this one fails:
 
@@ -369,10 +379,66 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   isn't allowed, the factory warns and someone moves the ticket by hand.
   `factory/bin/job check-tracker` checks that every `ready_path` status exists. Keep the default labels: Jira accepts the colons
   in `factory:needs-info`.
+- `tracker` for Linear: replace it with:
+
+  ```json
+  "tracker": {
+    "type": "linear",
+    "team": "<KEY>",
+    "ready_status": "Todo",
+    "start_status": "In Progress",
+    "merged_status": "In Review",
+    "reopened_status": "Reopened"
+  }
+  ```
+
+  - `team` is the team's key, the `ENG` in `ENG-12`. Issues the factory files
+    go to this team. `team` and `merged_status` are required.
+  - The queue is the team's issues labeled `factory` in `ready_status`,
+    `start_status` or `reopened_status`. Without `ready_status` it's every
+    labeled issue that isn't in Triage, Done or Canceled (any state of type
+    triage, completed or canceled) and isn't in `merged_status`.
+  - The hand-offs are Jira's: `start_status` when intake accepts,
+    `merged_status` with a comment when the work merges, and back to
+    `ready_status` when you reject a started job that no one has moved since.
+    Linear moves an issue to any state directly, so there's no `ready_path`;
+    an issue the factory files (a split, a reopen's new issue) moves straight
+    to `ready_status`.
+  - `reopened_status` (optional): the state QA moves an issue to when its work
+    doesn't pass. Reopens work as on Jira. **Without it the factory never
+    notices a reopen**: an issue moved from Done back to `ready_status` is
+    plain new work, and `check-tracker` says so. Ask whether the team has such
+    a state (add one if QA will send work back), and set it.
+  - `subtasks` (optional): track each job on a sub-issue instead of the
+    issue, as Jira's `subtasks` does on sub-tasks. Linear's sub-issues share
+    the team's workflow, so `"subtasks": true` (or `{}`) is usually enough:
+    the sub-issue's `ready_status`, `start_status` and `merged_status` default
+    to the issue's, and `closed_status`, where a rejected job's sub-issue
+    goes, defaults to `"Canceled"`. Set any of the four to override it. There
+    is no `issue_type`. A files job is delivered once the team moves its
+    sub-issue to a completed or canceled state.
+  - Linear has no `ready_path`, `issue_type`, `link_type` or `queue_jql`;
+    `check-tracker` refuses them. The factory relates the issues it files to
+    the original with Linear's `related` relation.
+  - Factory comments are Markdown, as Linear writes them, and every one opens
+    with a `### Factory` heading. Linear keeps no hidden marker on a comment,
+    so that heading, on a comment from the factory's own account, is how the
+    factory tells its comments from replies. Use a dedicated Linear member for
+    the API key (see **Linear credentials**), so the operator's own replies
+    are never mistaken for the factory's.
+  - Deliverable files are uploaded to Linear and attached to the issue. Uploads
+    are private: viewing one needs a Linear login.
+  - **Linear's GitHub integration.** If the team has it on, Linear links every
+    PR whose title or branch names the issue (the factory's always do) and can
+    move the issue itself when the PR merges. The factory's move is skipped
+    when the issue is already where it's going, so either set `merged_status`
+    to the state Linear's merge automation uses, or turn that automation off
+    for the team. Otherwise the two fight over the issue's state.
 - `deliverables`: what a job may hand over as files instead of code, such as
   SQL scripts and CSV data the team runs by hand (intake's `DELIVERABLE:
   files` or `both`). `types` lists the allowed extensions, `max_bytes` the
-  largest file (Jira's default attachment limit is 10 MB), and
+  largest file (Jira's default attachment limit is 10 MB; Linear attaches
+  files too), and
   `inline_max_chars` how much the factory pastes into a GitHub issue comment,
   since GitHub Issues has no attachment API; a file past that is named by its
   path on the factory's machine. Add the dialect's extensions if the team uses
@@ -380,7 +446,8 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   whose data is sensitive belongs in a tracker where that's acceptable.
 - `tracker.trusted_commenters` (optional): accounts whose comments on a ticket
   the factory takes, besides the issue's author and the factory's own
-  account: GitHub logins, or Jira account ids or display names. Their comments
+  account: GitHub logins, Jira account ids or display names, or Linear user
+  ids, display names or email addresses (any case). Their comments
   reach intake in `issue.md`, count as answers to intake's questions, and are
   taken as feedback with `job feedback <n> --from-issue`. Ask who on the team
   reviews or tests the factory's work: QA's comments are usually why a ticket
@@ -446,6 +513,29 @@ doesn't, add `/.claude/settings.local.json` to `.gitignore`. Never put the
 token in `factory/config.json`, `.claude/settings.json`, `AGENTS.md` or any
 other committed file. Claude Code reads the env block when it starts, so
 restart Claude Code after adding it.
+
+**Linear credentials** (Linear only). The factory talks to Linear's GraphQL
+API with a personal API key, as the member who made it. Every comment, label
+change and upload shows up as that member, so suggest a dedicated Linear
+member (a "Factory Bot" seat) over a person's own: the factory tells its
+comments from replies by who wrote them and their `### Factory` heading. The
+member needs to see and edit the team's issues. The user creates the key in
+Linear under Settings, Security & access, Personal API keys, and puts it in
+the environment Claude Code runs in, for example in
+`.claude/settings.local.json`:
+
+```json
+{ "env": { "LINEAR_API_KEY": "lin_api_..." } }
+```
+
+The key goes as it is, with no `Bearer` in front. The same rules as Jira's
+apply: check that `git check-ignore .claude/settings.local.json` prints the
+path, never put the key in a committed file, and restart Claude Code after
+adding it. The factory's machine must reach `api.linear.app`, and, for jobs
+that deliver files, the storage host of the signed upload URL Linear returns;
+on a network with an allowlist, ask whoever runs it to allow both. Linear
+allows 2,500 API requests an hour per member; the factory uses a small part of
+that.
 
 **Agents.** The checklists are general on purpose. Tailor them to the stack
 without changing their structure, file names, first-line formats or one-line
@@ -528,7 +618,7 @@ Then add a short section:
 ## Software factory
 
 `/factory run` builds every open issue labeled `factory` (in <GitHub Issues |
-the Jira project KEY>) through intake → spec → build → gate → review → approve,
+the Jira project KEY | the Linear team KEY>) through intake → spec → build → gate → review → approve,
 one branch and PR per issue (<the factory merges on GitHub | the team opens and
 merges the PR from the handed-off job branch>). State is in
 `factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
@@ -570,6 +660,22 @@ gh label create factory:ready-to-run --color 1D76DB --description "The factory's
 both code and files. `factory:ready-to-run` marks a job whose files wait for
 the team. `factory:needs-decision` is only used with `spec_hold` on.
 
+On Linear, the user creates them: the factory never creates a label, and
+`factory/bin/job check-tracker` fails until every one it needs exists. Ask the
+user to create these as labels of the team (Settings, the team, Labels), or
+workspace labels if other teams' factories share them:
+
+- `factory`, `factory:needs-info`, `factory:needs-human`,
+  `factory:ready-for-pr` and `factory:ready-to-run`, or whatever `labels` in
+  `factory/config.json` renames them to;
+- `factory:needs-decision`, only with `spec_hold` on;
+- in a workspace, `factory:<repo>` for each repo in `repos`.
+
+Linear normally accepts the colons. If the workspace refuses one, rename that
+label under `labels` in `factory/config.json` (`"needs_info":
+"factory-needs-info"`, say) and create that name instead. If a label goes
+missing later, the factory warns on the job rather than creating it.
+
 ## 3. Verify
 
 1. `factory/checks.sh` passes the way the gate will run it: in a fresh,
@@ -592,7 +698,8 @@ the team. `factory:needs-decision` is only used with `spec_hold` on.
    or a test needs a database, secrets or a running service, stop and ask the
    user. Never skip or weaken a check to get it passing.
 2. `factory/bin/job check-tracker` succeeds. It checks the tracker (on Jira,
-   that the configured statuses exist) and the code host (on GitHub, the repo;
+   that the configured statuses exist; on Linear, the team, its states and
+   that every label the factory needs exists) and the code host (on GitHub, the repo;
    in git mode, that `origin` has the base branch, and the `pr_url` link it
    would post), and prints which bash runs the checks (on Windows it must be
    Git Bash: `MINGW64...`, not `Linux`). Then `factory/bin/job queue` runs
@@ -639,6 +746,10 @@ Then tell the user, in a few lines:
   factory warns and leaves the ticket where it is. Anyone who can edit an issue
   can add the label, so the label only gates as well as the project's Edit
   Issues permission does.
+- On Linear: label an issue `factory` once it's in `ready_status`. The
+  factory moves it the same way (to `start_status`, then `merged_status`), and
+  posts each comment in Markdown under a `### Factory` heading. Any member of
+  the team can add the label, so it gates only as well as team membership does.
 - On GitHub, every job ends as a PR. The approver merges what it approves;
   the rest wait labeled `factory:needs-human`. Approve one by merging it, or
   tell the factory what to change with `/factory <anything>`.
@@ -709,9 +820,10 @@ branches or touch uncommitted work in any clone.
   `factory:<repo>` label for each repo (`gh label create factory:<repo>
   --repo <owner>/<name>`): the factory puts one on every ticket it files for
   another repo, and GitHub won't file an issue with a label that doesn't exist. Jira needs nothing
-  extra. Don't use per-repo queue labels: one factory takes every `factory`
+  extra. On Linear, create a `factory:<repo>` label for each repo too: Linear
+  won't apply a label that doesn't exist, and `check-tracker` names any missing. Don't use per-repo queue labels: one factory takes every `factory`
   issue and places it.
-- **Jira credentials** go in the workspace's `.claude/settings.local.json`.
+- **Jira credentials** (and Linear's `LINEAR_API_KEY`) go in the workspace's `.claude/settings.local.json`.
 - **safe-sqlcmd** goes in the workspace's `tools/safe-sqlcmd/`. Agents run
   from a worktree in `.worktrees/<repo>/<job-number>`, where the relative path
   doesn't reach it, so use the script's absolute path in the command form,
@@ -814,7 +926,12 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
   list and its **Software factory** section. Add only what's missing, and ask
   before changing anything the user wrote.
 - **`.gitignore`** and **labels**: add any line or label step 2 lists that
-  isn't there yet (on GitHub, `gh label create` for each missing label).
+  isn't there yet (on GitHub, `gh label create` for each missing label; on
+  Linear, ask the user to create each label `check-tracker` names as missing).
+- **Trackers added since the install.** Linear arrived as a third tracker
+  (`"type": "linear"`). It's opt-in: an install on GitHub Issues or Jira keeps
+  its `tracker` as it is, and nothing about Linear is added to its
+  `config.json`. Mention it to the user only if they ask about trackers.
 
 **3. Optional tools.** For each tool step 2 offers (such as **safe-sqlcmd**):
 if it's installed, replace its script but keep what step 2 set for this
