@@ -814,8 +814,11 @@ class Linear(Workflow):
     def _team(self):
         """{"id", "key", "states": [{"id", "name", "type"}]} for tracker.team."""
         if self._team_cache is None:
+            # Linear prices a connection at its page size (50 when unset) times what it
+            # holds, and refuses a query over 10,000 points: keep both pages small. A
+            # team key is unique, and a team has far fewer than 100 workflow states.
             nodes = self._gql("FactoryTeam", """query FactoryTeam($key: String!) {
-              teams(filter: {key: {eq: $key}}) { nodes { id key name states(first: 250) { nodes { id name type } } } }
+              teams(first: 1, filter: {key: {eq: $key}}) { nodes { id key name states(first: 100) { nodes { id name type } } } }
             }""", {"key": self.team_key})["teams"]["nodes"]
             if not nodes:
                 raise TrackerError(f"tracker.team: Linear has no team with the key {self.team_key!r} that this "
