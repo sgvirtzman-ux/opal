@@ -3,6 +3,8 @@
 - the scripts' launcher finds Python as python3, python or py, and skips a
   Microsoft Store python3 stub;
 - job.json locking works through msvcrt when fcntl is missing;
+- the gate's checks lock works through msvcrt too: a second run waits for the
+  first, and gives up after its timeout when the first never lets go;
 - the gate picks Git Bash on Windows, never C:\\Windows\\System32\\bash.exe (WSL).
 """
 import multiprocessing as mp
@@ -62,6 +64,48 @@ def holder(path, ready, release):
 def waiter(path, out):
     lock = windows_lock(); f = open(path, "w"); t = time.monotonic(); lock(f); out.put(time.monotonic() - t)
 
+GATE_SRC = (REPO / "factory" / "bin" / "gate").read_text()
+GATE_BLOCK = GATE_SRC[GATE_SRC.index("try:  # checks locks"):GATE_SRC.index("ROOT = ")]
+
+def windows_checks_lock():
+    """gate's checks lock block as Windows runs it: no fcntl, msvcrt's LK_NBLCK backed by a non-blocking lockf."""
+    fake = types.ModuleType("msvcrt"); fake.LK_NBLCK = 2
+    def locking(fd, mode, n):
+        assert mode == fake.LK_NBLCK and n == 1
+        os.lockf(fd, os.F_TLOCK, 0)  # raises OSError when another process holds it, like LK_NBLCK
+    fake.locking = locking
+    sys.modules["fcntl"] = None
+    sys.modules["msvcrt"] = fake
+    ns = {"time": time}  # gate imports time at the top
+    exec(GATE_BLOCK, ns)
+    assert "msvcrt" in ns and "fcntl" not in ns
+    return ns["wait_for_lock"]
+
+def checks_holder(path, ready, release):
+    wait = windows_checks_lock(); f = open(path, "w"); assert wait(f, 5, lambda: None); ready.set(); release.wait()
+
+def checks_waiter(path, seconds, out):
+    wait = windows_checks_lock(); f = open(path, "w"); said = []; t = time.monotonic()
+    got = wait(f, seconds, lambda: said.append(1)); out.put((got, time.monotonic() - t, len(said)))
+
+def checks_lock_cases():
+    path = str(workdir("checks-lock") / "checks.lock")
+    ready, release, out = mp.Event(), mp.Event(), mp.Queue()
+    a = mp.Process(target=checks_holder, args=(path, ready, release)); a.start(); ready.wait()
+    b = mp.Process(target=checks_waiter, args=(path, 30, out)); b.start()
+    time.sleep(1.5)
+    held = b.is_alive()
+    release.set(); a.join(); got, waited, said = out.get(timeout=10); b.join()
+    check("msvcrt checks lock: a second run waits for the first, then takes it",
+          held and got and waited >= 1.4 and said == 1, (held, got, waited, said))
+    ready, release, out = mp.Event(), mp.Event(), mp.Queue()
+    a = mp.Process(target=checks_holder, args=(path, ready, release)); a.start(); ready.wait()
+    b = mp.Process(target=checks_waiter, args=(path, 2, out)); b.start()
+    got, waited, said = out.get(timeout=30); b.join()
+    release.set(); a.join()
+    check("msvcrt checks lock: a run gives up after the timeout when the first never lets go",
+          not got and 1.9 <= waited < 5 and said == 1, (got, waited, said))
+
 # ---- Git Bash finder ----------------------------------------------------------
 def finder_cases():
     sys.path.insert(0, str(LIB))
@@ -103,5 +147,6 @@ if __name__ == "__main__":
     held = b.is_alive()
     release.set(); a.join(); waited = out.get(timeout=5); b.join()
     check("msvcrt lock: a second process waits for the first", held and waited >= 0.9, waited)
+    checks_lock_cases()
     finder_cases()
     check.finish()

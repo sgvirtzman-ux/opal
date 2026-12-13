@@ -6,7 +6,7 @@ import os, subprocess, sys, time
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-SUITES = ["test_jira.py", "test_jira_subtasks.py", "test_linear.py", "test_linear_subtasks.py", "test_codehost.py", "test_workspace.py", "test_deliverables.py", "test_reopen.py", "test_reviewers.py", "test_windows.py",
+SUITES = ["test_jira.py", "test_jira_subtasks.py", "test_linear.py", "test_linear_subtasks.py", "test_codehost.py", "test_workspace.py", "test_deliverables.py", "test_reopen.py", "test_reviewers.py", "test_windows.py", "test_gate_lock.py",
           "test_dashboard.py", "test_update_check.py", "test_floor.py", "test_events.py", "test_queue.py", "test_github.py"]
 
 failed = []
