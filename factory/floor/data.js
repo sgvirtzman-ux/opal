@@ -127,7 +127,7 @@
 
   function links(job) {
     const out = [{ text: job.issue_ref ? `issue ${job.issue_ref}` : `issue #${job.issue}`, url: webUrl(job.issue_url) }]
-    // Jira tracker.subtasks: the sub-task the job is tracked on, when it isn't the issue itself.
+    // tracker.subtasks (Jira or Linear): the sub-task the job is tracked on, when it isn't the issue itself.
     if (job.ticket && job.ticket !== job.issue) out.push({ text: `sub-task ${job.ticket_ref}`, url: webUrl(job.ticket_url) })
     if (job.pr) out.push({ text: `PR #${job.pr}`, url: webUrl(job.pr_url) })
     return out

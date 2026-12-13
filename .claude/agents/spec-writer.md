@@ -1,6 +1,6 @@
 ---
 name: spec-writer
-description: Factory step 2. Turns an accepted issue (GitHub or Jira) and intake's scope into factory/jobs/<job-id>/spec.md with testable acceptance criteria.
+description: Factory step 2. Turns an accepted issue (GitHub, Jira or Linear) and intake's scope into factory/jobs/<job-id>/spec.md with testable acceptance criteria.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 ---

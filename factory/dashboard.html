@@ -480,7 +480,7 @@ const link = (url, text) =>
 
 function links(job) {
   const out = [link(job.issue_url, esc(job.issue_ref ? `issue ${job.issue_ref}` : `issue #${job.issue}`))]
-  // Jira tracker.subtasks: the sub-task the job is tracked on, when it isn't the issue itself.
+  // tracker.subtasks (Jira or Linear): the sub-task the job is tracked on, when it isn't the issue itself.
   if (job.ticket && job.ticket !== job.issue) out.push(link(job.ticket_url, esc(`sub-task ${job.ticket_ref}`)))
   if (job.pr) out.push(link(job.pr_url, `PR #${job.pr}`))
   return out.join('')
