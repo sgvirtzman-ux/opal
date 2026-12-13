@@ -1,13 +1,15 @@
 """Reopened tickets, end to end. A ticket whose job finished (merged or delivered)
 and that QA reopens gets a new job linked to the old one; a ticket that was
 built outside the factory and reopened gets a job told so. Jira in git mode
-with a fake Jira and a teammate's clone that merges, and GitHub Issues with a
-fake `gh`."""
+with a fake Jira and a teammate's clone that merges, Linear the same way with a
+fake Linear (where a reopen is a move into `reopened_status`, and without one
+nothing reads as reopened), and GitHub Issues with a fake `gh`."""
 import json, os, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, LIB, Checks, minimal_path, workdir
 import fake_jira as fj
+import fake_linear as fl
 from pipeline import Factory
 sys.path.insert(0, str(LIB))
 import tracker
@@ -276,6 +278,100 @@ check("never built, rejected at intake, reopened: a new job told intake.md says 
       f.state(j45b)["reopen_of"] == j45 and "intake.md says why it was rejected." in md
       and "Scope this job with that rejection in mind" in md and "itself for a reopen" not in md, md)
 srv.shutdown()
+
+# ================= Linear, git mode ==================
+print("--- Linear + git mode")
+lsrv = fl.serve()
+L = fl.STATE["issues"]
+LTRACKER = {"type": "linear", "team": "ENG", "api_url": f"http://127.0.0.1:{lsrv.server_port}/graphql",
+            "ready_status": "Todo", "start_status": "In Progress", "merged_status": "In Review",
+            "reopened_status": "Reopened", "trusted_commenters": ["Dee Bea"]}
+def linear_git(cfg):
+    cfg["tracker"] = dict(LTRACKER)
+    cfg["codehost"] = {"type": "git"}
+    cfg["branch_format"] = "feature/{issue}"
+lf = Factory("reopen-linear", linear_git, {"LINEAR_API_KEY": fl.KEY, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
+                                           "PATH": minimal_path()})
+r = lf.job("check-tracker")
+check("linear check-tracker: reopened_status exists, and the queue takes Reopened issues",
+      "reopened_status: 'Reopened' exists in ENG" in r.stdout and '"in": ["Todo", "In Progress", "Reopened"]' in r.stdout,
+      r.stdout + r.stderr)
+
+# Built by hand, Done, reopened by QA: not the factory's to take over, so create files a related issue.
+fl.add_issue("ENG-40", "Apply partial payments once", status="Done", description="## Problem\nPartial payments are applied twice.")
+fl.comment("ENG-40", fl.TEAMMATE, "AC8 not working: the item goes to Pending.")
+fl.comment("ENG-40", fl.STRANGER, "+1, seeing this too")
+check("linear: a Done issue isn't in the queue", "ENG-40" not in lf.job("queue").stdout)
+fl.move("ENG-40", "Reopened", who=fl.TEAMMATE)
+r = lf.job("queue")
+check("linear: reopened, no job ever worked on it: the queue says create files a linked ticket",
+      "new\tENG-40\t-\t-\treopened, but the factory never worked on it" in r.stdout, r.stdout)
+r = lf.job("create", "ENG-40")
+j40 = r.stdout.strip()
+s = lf.state(j40)
+new = s["issue"]
+check("linear create: the job is on a new issue, filed for the original's reopen (when, by whom, from what)",
+      new != "ENG-40" and s["refiled_from"]["ref"] == "ENG-40" and s["refiled_from"]["reopened"]["from"] == "Done"
+      and s["refiled_from"]["reopened"]["by"] == "Dee Bea" and s["branch"] == f"feature/{new}", s)
+check("linear: the new issue is labeled factory, moved to Todo, and related to the original",
+      L[new]["title"] == "ENG-40 reopened: Apply partial payments once" and L[new]["labels"] == ["factory"]
+      and L[new]["state"] == "Todo" and (new, "ENG-40", "related") in fl.STATE["relations"], (L[new], fl.STATE["relations"]))
+check("linear: its description carries QA's comment and the original, not the stranger's",
+      "AC8 not working" in L[new]["description"] and "Partial payments are applied twice." in L[new]["description"]
+      and "+1, seeing this too" not in L[new]["description"], L[new]["description"])
+check("linear: the original loses its label, gets a comment naming the new issue, and stays Reopened",
+      "factory" not in L["ENG-40"]["labels"] and L["ENG-40"]["comments"][-1]["body"].startswith(f"### Factory: reopen filed as {new}")
+      and L["ENG-40"]["state"] == "Reopened", L["ENG-40"])
+
+# Built and merged by the factory, then reopened by QA: a new job, linked to the first.
+fl.add_issue("ENG-41", "Add a greeting", description="x")
+j41 = lf.to_handoff_ready("ENG-41", "Add a greeting", "greeting.txt")
+lf.job("merge", j41)
+lf.team_merge(lf.state(j41)["branch"], "no-ff")
+lf.job("queue")
+check("linear: the first job merged, the issue In Review", lf.state(j41)["stage"] == "merged" and L["ENG-41"]["state"] == "In Review",
+      (lf.state(j41)["stage"], L["ENG-41"]["state"]))
+r = lf.job("create", "ENG-41", ok=False)
+check("linear: create refuses a second job while the issue isn't reopened, naming the status",
+      r.returncode != 0 and f"already has job {j41} (merged)" in r.stderr and "moved to Reopened" in r.stderr, r.stderr)
+fl.comment("ENG-41", fl.TEAMMATE, "The greeting is missing its exclamation mark.")
+fl.move("ENG-41", "Reopened", who=fl.TEAMMATE)
+r = lf.job("queue")
+check("linear: the reopened issue is new again, naming the finished job",
+      f"new\tENG-41\t-\t-\treopened after {j41} was merged: Add a greeting" in r.stdout, r.stdout)
+j41b = lf.to_handoff_ready("ENG-41", "Add the exclamation mark", "greeting2.txt")
+s = lf.state(j41b)
+check("linear: the reopen is a new job, linked to the old one, with its own branch and the reopen recorded",
+      s["reopen_of"] == j41 and s["reopened"]["by"] == "Dee Bea" and s["reopened"]["from"] == "In Review"
+      and s["branch"] == "feature/ENG-41-reopen-1"
+      and "exclamation mark" in (lf.dir(j41b) / "issue.md").read_text(), s)
+lf.job("merge", j41b)
+lf.team_merge(s["branch"], "no-ff")
+lf.job("queue")
+check("linear: the reopen job merges like any other: In Review again",
+      lf.state(j41b)["stage"] == "merged" and L["ENG-41"]["state"] == "In Review")
+check("linear: and isn't picked up again", "ENG-41" not in lf.job("queue").stdout)
+fl.move("ENG-41", "Reopened", who=fl.TEAMMATE)
+check("linear: a second reopen starts a third job",
+      f"new\tENG-41\t-\t-\treopened after {j41b} was merged" in lf.job("queue").stdout)
+
+# Without reopened_status nothing reads as reopened: an issue moved back to Todo is plain work.
+cfg = json.loads((lf.repo / "factory/config.json").read_text())
+cfg["tracker"] = {k: v for k, v in LTRACKER.items() if k != "reopened_status"}
+(lf.repo / "factory/config.json").write_text(json.dumps(cfg, indent=2))
+r = lf.job("check-tracker")
+check("linear without reopened_status: check-tracker says reopens aren't noticed",
+      "reopened_status: not set, so a reopened issue isn't noticed" in r.stdout, r.stdout)
+fl.add_issue("ENG-43", "Built by hand", status="Done", description="x")
+fl.move("ENG-43", "Todo", who=fl.TEAMMATE)
+count = len(L)
+r = lf.job("queue")
+check("linear without reopened_status: a Done issue moved back to Todo is plain new work, not a refile",
+      "new\tENG-43\t-\t-\tBuilt by hand\n" in r.stdout and "never worked on it" not in r.stdout, r.stdout)
+j43 = lf.job("create", "ENG-43").stdout.strip()
+check("linear without reopened_status: create starts the job on the issue itself; nothing is filed",
+      lf.state(j43)["issue"] == "ENG-43" and "refiled_from" not in lf.state(j43) and len(L) == count, lf.state(j43))
+lsrv.shutdown()
 
 # ================= GitHub Issues + PRs ==================
 print("--- GitHub Issues + PRs")

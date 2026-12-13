@@ -1,13 +1,15 @@
 """`job queue --startable`, the read after every transition: the same sweep as
 plain `job queue`, printing only a `moved` row for each job the sweep moved,
 then the `new` rows and replied `resume` rows that fit a free slot. On GitHub
-(fake `gh`), on Jira in git mode (fake Jira), and in a workspace of several
-repos; plain `job queue` keeps its rows and never prints `moved`."""
+(fake `gh`), on Jira and on Linear in git mode (fake Jira, fake Linear), and in
+a workspace of several repos; plain `job queue` keeps its rows and never prints
+`moved`."""
 import json, os, shutil, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import BASE_ENV, FAKE_BIN, REPO, Checks, minimal_path, workdir
 import fake_jira as fj
+import fake_linear as fl
 from pipeline import Factory
 
 check = Checks()
@@ -222,6 +224,51 @@ check("jira: a job merged by hand (git mode) is `moved ... merged`, then the rep
       s.stdout == f"moved\tPROJ-62\t{jr}\tmerged\t{branch} merged into main outside the factory (was gate)\n"
                   f"resume\tPROJ-61\t{ji}\tneeds-info\tauthor replied\n", (s.stdout, s.stderr))
 check("jira: the job is merged, and plain queue has no moved row",
+      f.state(jr)["stage"] == "merged" and "moved\t" not in p.stdout and agrees(s, p), (f.state(jr)["stage"], p.stdout))
+srv.shutdown()
+
+# ================= Linear, git mode ==================
+print("--- Linear, git mode")
+srv = fl.serve()
+I = fl.STATE["issues"]
+def linear_git(cfg):
+    cfg["tracker"] = {"type": "linear", "team": "ENG", "api_url": f"http://127.0.0.1:{srv.server_port}/graphql",
+                      "ready_status": "Todo", "start_status": "In Progress", "merged_status": "In Review"}
+    cfg["codehost"] = {"type": "git"}; cfg["concurrency"] = 2
+f = Factory("queue-linear", linear_git, {"LINEAR_API_KEY": fl.KEY, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
+                                         "PATH": minimal_path()})
+fq = lambda *a: f.job(*a, ok=False)
+fl.add_issue("ENG-61", "Unclear ask"); fl.add_issue("ENG-62", "Running one")
+ji = f.job("create", "ENG-61").stdout.strip()
+(f.dir(ji) / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n"
+                                     "## Summary\n- unclear\n\n## Questions\n1. Which one?\n")
+f.job("advance", ji, "needs-info")
+jr = to_build(f, "ENG-62", "Running one", "r.txt")
+f.job("advance", jr, "gate")
+fl.add_issue("ENG-63", "New on Linear")
+fl.add_issue("ENG-60", "Still in triage", status="Triage")
+s, p = both(fq)
+check("linear: a free slot yields the `new` row; the needs-info job, the running job and a Triage issue never appear",
+      s.returncode == 0 and s.stdout == "new\tENG-63\t-\t-\tNew on Linear\n", (s.stdout, s.stderr))
+check("linear: plain queue agrees, with the wait and resume rows", agrees(s, p)
+      and f"wait\tENG-61\t{ji}\tneeds-info\twaiting for the author" in p.stdout
+      and f"resume\tENG-62\t{jr}\tgate" in p.stdout, p.stdout)
+fl.comment("ENG-61", fl.CREATOR, "This one.")
+s, p = both(fq)
+check("linear: the creator's reply yields `resume ... author replied`; one free slot, so the new issue waits",
+      s.stdout == f"resume\tENG-61\t{ji}\tneeds-info\tauthor replied\n", s.stdout)
+check("linear: plain queue holds the new issue", "hold\tENG-63\t-\t-\tconcurrency 2 reached" in p.stdout and agrees(s, p), p.stdout)
+f.job("create", "ENG-63")
+s, p = both(fq)
+check("linear: every slot busy yields no output and exit 0", s.returncode == 0 and s.stdout == "", (s.stdout, s.stderr))
+branch = f.state(jr)["branch"]
+f.team_merge(branch, "no-ff")
+s, p = both(fq)
+check("linear: a job merged by hand (git mode) is `moved ... merged`, moves the issue to In Review, then the replied job takes its slot",
+      s.stdout == f"moved\tENG-62\t{jr}\tmerged\t{branch} merged into main outside the factory (was gate)\n"
+                  f"resume\tENG-61\t{ji}\tneeds-info\tauthor replied\n" and I["ENG-62"]["state"] == "In Review",
+      (s.stdout, s.stderr, I["ENG-62"]["state"]))
+check("linear: the job is merged, and plain queue has no moved row",
       f.state(jr)["stage"] == "merged" and "moved\t" not in p.stdout and agrees(s, p), (f.state(jr)["stage"], p.stdout))
 srv.shutdown()
 
