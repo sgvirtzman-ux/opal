@@ -1633,17 +1633,20 @@ def cmd_create(arg):
     print(job_id)
 
 
-def queue_rows():
+def queue_rows(on_moved=None):
     """The sweep `job queue` runs, and its rows: (every row, in the order to start them; the `resume`
     and `new` rows among them that fit in the concurrency slots, in the same order; a `moved` row for
     each job the sweep moved, in the order it moved them). Rows that don't fit show as `hold` until a
-    running job finishes."""
+    running job finishes. on_moved, when given, gets each `moved` row as soon as the sweep records it
+    (--startable prints it then), so a later failure in the sweep can't lose a move already saved."""
     everything = all_jobs()
     jobs = {j["issue"]: j for j in everything}  # the latest job per issue
     moved = []
 
     def moved_row(j, old, why):
         moved.append(("moved", j["issue"], j["id"], j["stage"], f"{why} (was {old})"))
+        if on_moved:
+            on_moved(moved[-1])
 
     # Finished jobs whose worktree couldn't be removed then: try again, quietly.
     for j in everything:
@@ -1753,10 +1756,13 @@ def queue_rows():
 
 
 def cmd_queue(startable=False):
-    """Every row; with --startable, only the jobs the sweep moved, then the rows to start now."""
-    rows, admitted, moved = queue_rows()
-    for row in (moved + admitted if startable else rows):
-        print("\t".join(str(c) for c in row))
+    """Every row; with --startable, only the jobs the sweep moved, each printed as the sweep records it,
+    then the rows to start now."""
+    def out(row):
+        print("\t".join(str(c) for c in row), flush=True)
+    rows, admitted, _ = queue_rows(out if startable else None)
+    for row in (admitted if startable else rows):
+        out(row)
 
 
 def cmd_merge(job):
