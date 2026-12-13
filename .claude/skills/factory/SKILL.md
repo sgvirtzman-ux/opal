@@ -212,7 +212,8 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
   this job and tell the user.
 - `STATUS: BLOCKED`: `factory/bin/job advance <id> needs-human`.
 
-**gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS` or `GATE: FAIL`.
+**gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS`, `GATE: FAIL`
+or `GATE: BUSY`.
 
 - PASS: `factory/bin/job advance <id> review` and go to **review**.
 - FAIL: `factory/bin/job advance <id> build`. If it refuses because this was the
@@ -220,6 +221,12 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
   resume the builder for the next round with
   `The gate failed: read round-<N-1>/checks.md and checks.log, fix it, push, and update build.md.`
   No reviewer runs on a failing build.
+- BUSY: another checks run (the builder's stop hook, say) held the worktree
+  past the timeout, and the gate wrote nothing. Don't advance the job and
+  don't resume the builder; it costs no round. Run `factory/bin/gate <id>`
+  again. If it prints BUSY a second time in a row, stop this job for the run
+  and tell the user another checks run has held its worktree past the
+  timeout. The job stays in `gate` and resumes next run.
 
 **review.** Spawn every reviewer in `job.json` `agents.reviewers` **in one
 message**, so they run in parallel: `subagent_type` `reviewer-<r>`, model from
@@ -288,7 +295,12 @@ CHANGES never send a job back or hold it from approval. Below, `<advisory>` is
   this transition shows them as `new` lines. If any of that fails it moves the job to `needs-human` and says why. On Jira and
   Linear it also comments with the PR and moves the issue to the configured
   `merged_status`; if the tracker refuses that move it prints a warning but the job
-  is still `merged`. Pass the warning on to the user. A job with deliverable
+  is still `merged`. Pass the warning on to the user. When it prints
+  `merging: the merge gate is busy` (GATE: BUSY: another checks run held the
+  worktree past the timeout), nothing escalated, pushed or merged: run
+  `factory/bin/job merge <id>` again. If it is busy twice in a row, stop
+  this job for the run and tell the user; it stays in `merging` and resumes
+  next run. A job with deliverable
   files never merges here: `merge` checks the files are the ones the last
   round reviewed, attaches them to the ticket (Jira, Linear) or posts them in a
   comment (GitHub Issues), and ends in `handoff`. For `both` it first syncs,
