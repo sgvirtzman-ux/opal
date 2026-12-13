@@ -10,10 +10,13 @@ exit 1
 __doc__ = """The deterministic gate: does the job's branch pass the repo's checks?
 
 Usage:
-  gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL
+  gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL,
+                           3 on GATE: BUSY (writes nothing)
   gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
-  gate <job-id> --try      run the same checks and print the verdict; writes nothing
-  gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure
+  gate <job-id> --try      run the same checks and print the verdict; writes nothing;
+                           exit 0 on PASS, 1 on FAIL, 3 on GATE: BUSY
+  gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure,
+                           exit 0 when the worktree is busy (the gate decides)
 
 The gate runs the job's repo's checks script, kept outside the job's branch
 (factory/checks.sh in a single repo, factory/checks/<repo>.sh in a workspace),
@@ -21,6 +24,10 @@ inside the job's worktree, so a branch can't change the checks it is judged
 by. It also fails when the branch modifies or deletes a file matching the
 repo's `protected_paths` (fnmatch patterns, where `*` also matches `/`).
 Adding new files is fine.
+
+Checks runs in one worktree take turns: each holds factory/jobs/<job-id>/checks.lock
+while the checks script runs. A run that waits longer than config.json
+`checks_lock_timeout_minutes` (default 45) for another run prints GATE: BUSY.
 
 A job whose intake says `DELIVERABLE: files` or `both` hands over files from
 the job folder's `deliverables/` (SQL scripts, data). The gate checks those
@@ -41,6 +48,39 @@ from pathlib import Path
 for _stream in (sys.stdin, sys.stdout, sys.stderr):
     if _stream is not None:
         _stream.reconfigure(encoding="utf-8", errors="replace")
+
+try:  # checks locks: flock on macOS and Linux, msvcrt on Windows; the OS drops either when the process dies
+    import fcntl
+
+    def try_lock(f):
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+except ImportError:
+    import msvcrt
+
+    def try_lock(f):
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+
+def wait_for_lock(f, seconds, waiting):
+    """Lock f, trying about once a second; calls waiting() once if it has to wait. False on timeout."""
+    deadline = time.monotonic() + seconds
+    if try_lock(f):
+        return True
+    waiting()
+    while time.monotonic() < deadline:
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        if try_lock(f):
+            return True
+    return False
+
 
 ROOT = Path(__file__).resolve().parents[2]
 FACTORY = ROOT / "factory"
@@ -93,17 +133,30 @@ def protected_changes(worktree, repo):
     return hits
 
 
-def run_checks(worktree, repo):
+def lock_minutes():
+    minutes = CONFIG.get("checks_lock_timeout_minutes", 45)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not minutes > 0:
+        die(f"config.json checks_lock_timeout_minutes must be a positive number of minutes, not {json.dumps(minutes)}")
+    return minutes
+
+
+def run_checks(worktree, repo, job_id):
+    """Run the checks script once the job's checks lock is ours. None when the wait for it timed out."""
     if not repo.checks.exists():
         die(f"no checks script for {repo.name}: {repo.checks}")
     # Read it ourselves so Windows CRLF line endings can't break bash.
     script = repo.checks.read_text(encoding="utf-8").replace("\r\n", "\n")
-    start = time.monotonic()
     try:
         bash = shell.find_bash(CONFIG)  # Git Bash on Windows, never WSL's System32 bash
     except shell.ShellError as e:
         die(str(e))
-    res = subprocess.run([bash, "-c", script, str(repo.checks)], cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    minutes = lock_minutes()
+    with open(FACTORY / "jobs" / job_id / "checks.lock", "w", encoding="utf-8") as lock:
+        if not wait_for_lock(lock, minutes * 60, lambda: print(
+                f"gate: another checks run holds {job_id}'s worktree; waiting up to {minutes:g} minutes", file=sys.stderr)):
+            return None
+        start = time.monotonic()
+        res = subprocess.run([bash, "-c", script, str(repo.checks)], cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return res.returncode, res.stdout + res.stderr, int(time.monotonic() - start)
 
 
@@ -137,7 +190,12 @@ def gate(job_id, mode):
     commit = git(worktree, "rev-parse", "HEAD").strip()
     with_code, with_files = deliverables.has_code(job), deliverables.has_files(job)
     protected = protected_changes(worktree, repo) if with_code else []
-    code, log, seconds = run_checks(worktree, repo) if with_code else (0, "", 0)
+    ran = run_checks(worktree, repo, job_id) if with_code else (0, "", 0)
+    if ran is None:
+        where = job_id if mode == "try" else f"{job_id} round {job['round']}"
+        print(f"GATE: BUSY ({where}, another checks run has held this worktree for over {lock_minutes():g} minutes)")
+        sys.exit(3)
+    code, log, seconds = ran
     files_wrong = file_problems(job, repo)
     verdict = "PASS" if code == 0 and not protected and not files_wrong else "FAIL"
     detail = ", ".join(
@@ -204,7 +262,12 @@ def hook():
         sys.exit(2)
     if not deliverables.has_code(job):
         sys.exit(0)
-    code, log, _ = run_checks(job["worktree"], repo)
+    ran = run_checks(job["worktree"], repo, job_id)
+    if ran is None:
+        print(f"gate: another checks run has held this worktree for over {lock_minutes():g} minutes, "
+              "so the stop hook skipped the checks; the gate decides.", file=sys.stderr)
+        sys.exit(0)
+    code, log, _ = ran
     if code != 0:
         tail = "\n".join(log.rstrip().splitlines()[-40:])
         print(f"The repo's checks fail in your worktree (exit {code}). The gate will reject this "
