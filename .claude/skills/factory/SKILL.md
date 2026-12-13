@@ -169,6 +169,11 @@ It prints only as many `new` and `resume` lines as there are free slots. Don't
 run it after each reviewer's `job sync`: the move after the last reviewer
 covers them.
 
+When `job queue --startable` exits non-zero, act on any `moved` lines it
+printed as above, tell the user the error it printed on stderr in one line,
+and carry on with the transition: the next `--startable` read runs the sweep
+again.
+
 **intake.** Spawn `intake` with `<header>`. When it returns, read its
 decision:
 

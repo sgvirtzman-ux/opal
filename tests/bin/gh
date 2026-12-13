@@ -56,6 +56,10 @@ if args[:2] == ["pr", "create"]:
               "draft": "--draft" in args, "state": "OPEN", "comments": [], "url": f"https://github.com/o/r/pull/{n}"}
     save(); print("Creating pull request...\n" + PRS[n]["url"]); sys.exit(0)
 if args[:2] == ["pr", "view"]:
+    # Test only: state key "pr_view_fails" (a list of PR numbers) makes `gh pr view` fail for those PRs,
+    # as a timeout would.
+    if int(args[2]) in S.get("pr_view_fails", []):
+        print("fake gh: timed out", file=sys.stderr); sys.exit(1)
     pr = PRS[args[2]]
     fields = flag("--json").split(",")
     out = {"state": pr["state"], "isDraft": pr["draft"]}
