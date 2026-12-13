@@ -317,7 +317,11 @@ protected, since features have to update them; the code reviewer fails any
 test that was weakened, skipped or special-cased to pass. The
 builder also has a `Stop` hook in its frontmatter (Claude Code runs it as
 `SubagentStop`) that runs the checks before it finishes,
-as a nudge; the gate is still what decides.
+as a nudge; the gate is still what decides. Checks runs in one worktree take
+turns on a lock, so the hook, the builder's `gate --try` and the
+orchestrator's gate never break each other's install step. A run that times
+out waiting reports `GATE: BUSY`, which the orchestrator reruns without
+spending a round.
 
 **Agents judge what scripts can't.** Reviewers don't re-run the test suite;
 they read the diff for correctness, scope, security, UX and visual fit.

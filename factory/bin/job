@@ -1833,6 +1833,10 @@ def cmd_merge(job):
         save(job)
     # Through this Python: Windows can't run a script by its #! line.
     gate = subprocess.run([sys.executable, str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if gate.returncode == 3:  # GATE: BUSY: another checks run holds the worktree; the gate wrote nothing
+        print(f"{job['id']}: merging: the merge gate is busy (another checks run holds the worktree); "
+              f"run factory/bin/job merge {job['id']} again")
+        return
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {b}. "
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}", "merge-failed")

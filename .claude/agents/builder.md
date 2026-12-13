@@ -132,6 +132,11 @@ checks those (names, types, sizes; for a `files` job, an untouched branch),
 and a `files` job skips the repo's checks. It must say `GATE: PASS`: reviewers only
 start once the gate passes.
 
+Run it in the foreground and wait for its verdict before you end your turn.
+Never start it in the background (no `run_in_background`, no `&`): your stop
+hook runs the same checks in the same worktree. If it prints `GATE: BUSY`,
+another checks run is using your worktree; run it again.
+
 Then verify every acceptance criterion and record the evidence in build.md: the
 command you ran and its result, or what the page showed.
 

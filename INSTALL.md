@@ -276,6 +276,11 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   through. The code reviewer catches weakened or special-cased tests instead.
   Add a path only when no job should ever change it. They are fnmatch
   patterns, so `*` also matches `/`.
+- `checks_lock_timeout_minutes` (optional, default 45): checks runs in one
+  job's worktree take turns, and this is how long a gate run waits for
+  another checks run in the same worktree before it reports `GATE: BUSY`.
+  Make it longer than two checks runs take, since a run can wait behind the
+  builder's stop hook and its `gate --try`.
 - `ports`: move `base` if the project already uses ports 5100–5199.
 - `dashboard_port`: move it from 8000 if something on this machine already
   uses that port.
