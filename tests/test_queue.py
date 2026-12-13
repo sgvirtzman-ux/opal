@@ -170,6 +170,29 @@ check("github: ... while plain queue has resume, wait and skip rows",
       and f"skip\t51\t{ja}\tmerged" in p.stdout and f"skip\t53\t{jb}\tintake\tissue is closed" in p.stdout
       and "moved\t" not in p.stdout, p.stdout)
 
+# A sweep that fails part-way: A's PR merged by hand, then `gh` fails on B's (a later job) merged check.
+gh_issue("59", "Moved before the failure")
+gh_issue("60", "Fails its merged check")
+jfa, jfb = to_build(g, "59", "Moved before the failure", "f1.txt"), to_build(g, "60", "Fails its merged check", "f2.txt")
+g.job("advance", jfa, "gate")
+g.job("advance", jfb, "gate")
+pr_fa = g.state(jfa)["pr"]
+set_pr(jfa, state="MERGED")
+gh_edit(lambda st: st.update(pr_view_fails=[g.state(jfb)["pr"]]))
+s = gq("queue", "--startable")
+check("github: a sweep that fails after a move still prints that `moved` row, and nothing else",
+      s.stdout == f"moved\t59\t{jfa}\tmerged\tPR #{pr_fa} merged outside the factory (was gate)\n", (s.stdout, s.stderr))
+check("github: ... with the error on stderr and a non-zero exit",
+      s.returncode != 0 and "fake gh: timed out" in s.stderr, (s.returncode, s.stderr))
+check("github: ... and the moved job is merged", g.state(jfa)["stage"] == "merged", g.state(jfa)["stage"])
+p = gq("queue")
+check("github: plain queue on that failure prints nothing and exits non-zero", p.returncode != 0 and p.stdout == "",
+      (p.returncode, p.stdout, p.stderr))
+gh_edit(lambda st: st.pop("pr_view_fails"))
+s = gq("queue", "--startable")
+check("github: once the failure clears, the move isn't reported again", s.returncode == 0 and "moved\t59\t" not in s.stdout,
+      (s.returncode, s.stdout, s.stderr))
+
 # ================= Jira, git mode ==================
 print("--- Jira, git mode")
 srv = fj.serve()
