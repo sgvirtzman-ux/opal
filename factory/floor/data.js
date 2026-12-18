@@ -160,6 +160,9 @@
     return job.reopened ? 'reopened' : null
   }
 
+  // A job "has a count" when job.json carries a finite `tokens`; jobs finished before tokens were recorded don't.
+  const tokensOf = (job) => (Number.isFinite(job.tokens) ? job.tokens : null)
+
   function normalize(folder, job, config, nowMs) {
     if (job.id !== folder) warn('a job.json whose id is not its folder name', folder)
     const stage = String(job.stage)
@@ -195,6 +198,7 @@
       repo: typeof job.repo === 'string' && job.repo ? job.repo : null,
       repoColor: typeof job.repo === 'string' && job.repo ? repoColor(config, job.repo) : null,
       cost: Number(job.cost_usd) || 0,
+      tokens: tokensOf(job),
       started: job.started || null,
       ended: job.ended || null,
       age,
@@ -239,6 +243,22 @@
     const min = Math.max(0, Math.floor((end - new Date(view.started).getTime()) / 60000))
     if (Number.isNaN(min)) return null
     return min >= 60 ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}m` : `${min}m`
+  }
+
+  // A token count for display: exact under 1,000, then one decimal with k, M or B,
+  // rounded half up in integers so it reads the same as `job summary` and the board.
+  function shortTokens(n) {
+    if (n < 1000) return String(n)
+    for (const [unit, suffix] of [[1e3, 'k'], [1e6, 'M'], [1e9, 'B']]) {
+      const tenths = Math.floor((n + unit / 20) / (unit / 10))
+      if (tenths < 10000 || suffix === 'B') return `${Math.floor(tenths / 10)}.${tenths % 10}${suffix}`
+    }
+  }
+
+  // `14.4k tokens / $1.23`, or the cost alone for a job with no count.
+  function spend(cost, tokens) {
+    const money = `$${Number(cost).toFixed(2)}`
+    return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
   }
 
   // ---- Events: one poll against the last ------------------------------------
@@ -437,6 +457,7 @@
       prune(roundCache, ids)
       prune(decisionCache, ids)
       const jobs = shown.map((s) => s.view)
+      const counts = raw.map((r) => tokensOf(r.job)).filter((t) => t !== null)
       return {
         at, jobs,
         byId: new Map(jobs.map((v) => [v.id, v])),
@@ -447,6 +468,8 @@
         running: jobs.filter((v) => v.live).length,
         // Every job's cost, hidden ones too, as on the board's footer.
         cost: raw.reduce((sum, r) => sum + (Number(r.job.cost_usd) || 0), 0),
+        // The same jobs' token counts, of those that have one; null when none does.
+        tokens: counts.length ? counts.reduce((sum, t) => sum + t, 0) : null,
       }
     }
 
@@ -478,7 +501,7 @@
 
   OW.data = {
     createStore, diff, normalize, readConfig, defaultConfig, hashColor, repoColor,
-    verdictOf, header, section, escalationCause, elapsed, firstLine,
+    verdictOf, header, section, escalationCause, elapsed, firstLine, shortTokens, spend,
     SHORT, STAGES, DONE, LIVE, CAUSES,
   }
 })(globalThis.OpalWorks = globalThis.OpalWorks || {})

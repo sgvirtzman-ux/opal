@@ -22,7 +22,6 @@
   const CAMERAS = ['overview', 'follow', 'tour']
 
   const $ = (id) => document.getElementById(id)
-  const money = (n) => `$${n.toFixed(2)}`
 
   // el('a', { class, href, text, onclick }, ...children): strings become text.
   function el(tag, props, ...children) {
@@ -225,8 +224,8 @@
     function plate(view, snapshot) {
       const node = $('plate')
       const shown = view
-        ? [view.id, view.title, view.stage, view.round, view.roundLimit, view.cost, view.risk, view.live, waiting(view), view.repo, view.hint]
-        : [snapshot.jobs.length, snapshot.running, snapshot.cost, snapshot.hidden]
+        ? [view.id, view.title, view.stage, view.round, view.roundLimit, view.cost, view.tokens, view.risk, view.live, waiting(view), view.repo, view.hint]
+        : [snapshot.jobs.length, snapshot.running, snapshot.cost, snapshot.tokens, snapshot.hidden]
       if (!changed(node, shown)) return
       node.classList.toggle('human', Boolean(view && view.stage === 'needs-human'))
       $('plate-row').hidden = !view
@@ -236,7 +235,7 @@
         const n = snapshot.jobs.length
         fill($('plate-kicker'), 'Opal Works')
         $('plate-title').textContent = n ? `${n} job${n === 1 ? '' : 's'} on the factory floor` : 'No jobs on the factory floor'
-        $('plate-sub').textContent = `${snapshot.running} running · ${money(snapshot.cost)} API-equivalent`
+        $('plate-sub').textContent = `${snapshot.running} running · ${OW.data.spend(snapshot.cost, snapshot.tokens)} API-equivalent`
           + (snapshot.hidden ? ` · ${snapshot.hidden} finished over ${snapshot.hideDays}d ago, hidden` : '')
         return
       }
@@ -251,7 +250,7 @@
       fill($('plate-lives'), el('span', { class: 'times', 'aria-hidden': 'true', text: '×' }), String(left),
         el('span', { class: 'sr', text: ` round${left === 1 ? '' : 's'} left` }))
       $('plate-lives').title = `${left} round${left === 1 ? '' : 's'} left`
-      $('plate-cost').textContent = money(view.cost)
+      $('plate-cost').textContent = OW.data.spend(view.cost, view.tokens)
       $('plate-risk').textContent = view.risk ? `${view.risk} risk` : ''
       $('plate-risk').className = `risk ${view.risk ? `risk-${view.risk}` : ''}`
     }
@@ -268,7 +267,7 @@
           waiting(view) ? el('span', { class: `flag ${view.stage === 'needs-human' ? '' : 'wait'}`, text: ` ${waiting(view)}` }) : null),
         el('td', { class: 'num', text: view.round ? `${view.round}/${view.roundLimit}` : '—' }),
         el('td', {}, view.round && r ? roundRow(view, r) : '—'),
-        el('td', { class: 'num', text: money(view.cost) }))
+        el('td', { class: 'num', text: OW.data.spend(view.cost, view.tokens) }))
     }
 
     function items(snapshot) {
@@ -276,7 +275,7 @@
       const body = $('items-rows')
       // Every job, or the jobs in the district whose name was clicked.
       const jobs = trayOf ? snapshot.jobs.filter((v) => v.district === trayOf.id) : snapshot.jobs
-      const shown = jobs.map((v) => [v.id, v.title, v.stage, v.round, v.roundLimit, v.cost, v.verdicts, waiting(v)])
+      const shown = jobs.map((v) => [v.id, v.title, v.stage, v.round, v.roundLimit, v.cost, v.tokens, v.verdicts, waiting(v)])
       $('items-toggle').textContent = `Items · ${snapshot.jobs.length}`
       if (!changed(body, [shown, snapshot.hidden, snapshot.hideDays, trayOf])) return
       const focus = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.job : null
@@ -320,7 +319,7 @@
       panelFor = view.id
       const time = OW.data.elapsed(view, nowMs)
       const rounds = view.rounds || (view.round && view.verdicts ? [view.verdicts] : [])
-      if (changed(node, [view.id, view.title, view.stage, view.round, view.roundLimit, view.cost, view.risk, rounds, time,
+      if (changed(node, [view.id, view.title, view.stage, view.round, view.roundLimit, view.cost, view.tokens, view.risk, rounds, time,
         view.links, view.hint, waiting(view), view.repo, view.reopen, view.kind, view.filesCount])) {
         node.classList.toggle('human', view.stage === 'needs-human')
         fill($('panel-num'), `${view.num} · ${view.slug}`,
@@ -335,7 +334,7 @@
           view.kind !== 'code' ? el('span', { text: view.kind === 'both' ? 'code + files' : 'files' }) : null,
           view.filesCount !== null ? el('span', { text: `${view.filesCount} file${view.filesCount === 1 ? '' : 's'}` }) : null,
           view.reopen ? el('span', { text: view.reopen }) : null,
-          el('span', { text: money(view.cost) }),
+          el('span', { text: OW.data.spend(view.cost, view.tokens) }),
           time ? el('span', { text: time }) : null,
         ])
         fill($('panel-links'), ...links(view))
