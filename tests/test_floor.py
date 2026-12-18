@@ -468,6 +468,28 @@ check("the floor page links to the board", 'href="dashboard.html"' in page)
 check("Open in board uses dashboard.html#job=<id>", "dashboard.html#job=${encodeURIComponent(" in sources["floor/hud.js"])
 check("the board opens a job's drawer from #job=<id>", "#job=" in board and "hashchange" in board)
 
+# ---- Tokens beside the cost, written the same on the board and the floor page --------
+
+def function_source(text, name):
+    """A function `name` from its keyword to its closing brace, whitespace collapsed; None when there's none."""
+    start = text.find(f"function {name}(")
+    if start < 0:
+        return None
+    depth = 0
+    for i in range(text.index("{", start), len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return " ".join(text[start:i + 1].split())
+
+spend_fns = {name: (function_source(board, name), function_source(sources["floor/data.js"], name)) for name in ("shortTokens", "spend")}
+check("the board's shortTokens and spend are the floor page's, word for word",
+      all(b is not None and b == d for b, d in spend_fns.values()), spend_fns)
+check("shortTokens rounds in integers: no toFixed or round",
+      not re.search(r"toFixed|round\(", spend_fns["shortTokens"][1] or ""), spend_fns["shortTokens"][1])
+hud_src = stripped["floor/hud.js"]
+check("the floor page writes a job's and the total's cost with OW.data.spend, never money(",
+      "money(" not in hud_src and hud_src.count("OW.data.spend(") == 4, hud_src.count("OW.data.spend("))
+
 # ---- The page's logic, on its own (needs node) -------------------------------
 
 LOGIC = r"""
@@ -643,6 +665,23 @@ const put = (io, id, stage, extra) => { io.files['jobs/' + id + '/job.json'] = j
   io = folder({})
   r = await io.store.poll()
   check('no jobs/ folder: the board\'s explanation, not an empty island', !r.ok && r.error.startsWith('No jobs/ folder next to this page') && r.snapshot === null, r.error)
+
+  // ---- Tokens: a count beside the cost, for the jobs that have one ----------------
+  const TOKEN_TEXT = [[0, '0'], [999, '999'], [1000, '1.0k'], [1250, '1.3k'], [14449, '14.4k'], [14450, '14.5k'], [999949, '999.9k'],
+    [999950, '1.0M'], [2345678, '2.3M'], [999950000, '1.0B'], [1234567890, '1.2B']]
+  const shorts = TOKEN_TEXT.map(([n]) => OW.data.shortTokens(n))
+  check("shortTokens gives the display rule's table", same(shorts, TOKEN_TEXT.map(([, t]) => t)), shorts)
+  check('spend: the count and the cost, or the cost alone with no count',
+    OW.data.spend(1.234, 14449) === '14.4k tokens / $1.23' && OW.data.spend(1.5, null) === '$1.50', [OW.data.spend(1.234, 14449), OW.data.spend(1.5, null)])
+  io = folder({ 'config.json': '{}' })
+  put(io, '001-t', 'build', { round: 1, tokens: 14449 }); put(io, '002-t', 'build', { round: 1 })
+  r = await io.store.poll()
+  check('a view carries its job\'s count, or null for a job.json with none; the total sums the counts there are',
+    r.snapshot.byId.get('001-t').tokens === 14449 && r.snapshot.byId.get('002-t').tokens === null && r.snapshot.tokens === 14449,
+    [r.snapshot.byId.get('001-t').tokens, r.snapshot.byId.get('002-t').tokens, r.snapshot.tokens])
+  put(io, '001-t', 'build', { round: 1, tokens: 20000 })
+  r = await io.store.poll()
+  check('a count that changes with nothing else is no event', r.events.length === 0 && r.snapshot.tokens === 20000, r.events)
 
   // ---- The board's words for a job that waits on a person -----------------------
   io = folder({ 'config.json': '{}' })
@@ -938,6 +977,11 @@ const put = (io, id, stage, extra) => { io.files['jobs/' + id + '/job.json'] = j
   check('the demo makes every kind of event', ['arrive', 'move', 'new-round', 'gate-result', 'verdict', 'decision', 'coin'].every((k) => kinds.has(k)), [...kinds])
   check('the demo keeps about `concurrency` jobs at work', most >= 3 && most <= 4 && sum / polls > 2, [most, sum / polls])
   check('the crew at the lens stations are always routed reviewers', crewed)
+  const demoJobs = []
+  for (let t = 0; t <= 840; t += 10) for (const [name, x] of D.build(0, t).files) if (name.endsWith('/job.json')) demoJobs.push(JSON.parse(x))
+  const counted = demoJobs.map((j) => j.tokens)
+  check('every demo job.json has a token count, and the counts reach millions',
+    demoJobs.length > 0 && counted.every((n) => typeof n === 'number' && Number.isFinite(n)) && Math.max(...counted) >= 1e6, counted.filter((n) => typeof n !== 'number'))
   const of = (name, type) => (events[scripts[name].id] || []).filter((e) => e.type === type)
   const view = (name, stage) => views[scripts[name].id][stage]
   check('gate FAIL: the result, then back to the bench for a second round, then a pass',
