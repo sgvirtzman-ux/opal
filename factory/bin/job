@@ -1268,6 +1268,10 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         require_slot(job["id"])
         k = len(list(d.glob("intake-*.md"))) + 1
         (d / "intake.md").rename(d / f"intake-{k}.md")
+        try:  # the issue as that intake read it, for the record; failing to keep it only warns
+            (d / "issue.md").rename(d / f"issue-{k}.md")
+        except OSError as e:
+            print(f"job: warning: {job['id']}: couldn't keep issue.md as issue-{k}.md: {e}", file=sys.stderr)
         job["intake"] = None
         write_issue_md(job)
         tracker().remove_labels(job["issue"], [LABELS["needs_info"]])

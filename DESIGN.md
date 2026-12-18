@@ -250,6 +250,10 @@ whether the issue is worth building, rewrites the scope when the issue is too
 big or vague, and asks the author when only they can answer. Its decision goes
 on the issue as a comment; the issue body stays as written. Questions go to
 the author before a spec exists, so the spec writer never stalls on one.
+When the author answers, intake runs again on a fresh `issue.md`. The factory
+keeps the earlier decision as `intake-<k>.md` and the issue text it was based
+on as `issue-<k>.md`, so a past intake can be replayed on what it saw; a
+failure to keep `issue-<k>.md` only warns.
 
 **Short comments, full record.** A ticket or PR comment carries only an
 agent's `## Summary`, plus intake's `## Scope` on ACCEPT, its `## Questions`
