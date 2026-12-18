@@ -8,12 +8,24 @@ eval, and keeps the change if it scores better. If it scores worse, the change
 is reverted and the failures shape the next attempt. It runs only on chosen
 jobs at first.
 
-Working assumptions, from the operator:
+Decided with the operator:
 
 - 20 to 100 finished jobs exist in `factory/jobs/` today.
 - "Better" means a higher quality score while staying under a cost budget.
 - The loop runs on the operator's machine, on the Claude plan, the same way
   `/factory` does.
+- The first campaign covers **intake and the approver** only.
+- People rarely edit a factory PR before merging it. They send feedback and
+  ask for another round instead. So people's corrections arrive as
+  `feedback-<k>.md` rounds, which are already recorded, and recording what the
+  team changed in its own PR is dropped.
+- The guardrail sections of the agent `.md` files are marked as off limits to
+  the loop. Campaign 1 edits `intake.md` and `approver.md`, so these markers
+  must be in place before it runs.
+
+Recording issues: #153 (starting commits), #154 (provenance), #155 (diffs),
+#156 (transcripts), #157 (usage per agent, after #152), #158 (outcome labels),
+#159 (reverts).
 
 ## Verdict
 
@@ -204,9 +216,9 @@ escalated and resolved by a person), save:
   finishes. Accept that their format may change.
 - Keep a cost, token and duration breakdown per agent. The cost parser
   already reads all of it.
-- At merge or handoff, write `reference.patch`. In git mode, once the team's
-  merge is detected, also record how it differs from the factory's handoff
-  commit.
+- At merge or handoff, write `reference.patch`. (Recording what the team
+  changed in its own PR is dropped: people rarely edit factory PRs, and send
+  feedback for another round instead.)
 - Add outcome labels: escalated and merged as is, or changed first; reverts.
 - Export finished job folders to a corpus that is backed up. `factory/jobs/`
   is gitignored and exists on one machine only.
