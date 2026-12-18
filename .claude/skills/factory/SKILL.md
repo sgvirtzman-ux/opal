@@ -127,7 +127,9 @@ Resuming an agent with `SendMessage` takes no model or effort: it keeps both
 from its spawn. A config change takes effect at the agent's next fresh spawn;
 don't respawn an agent to pick it up. Each agent replies with one line;
 you are notified when it finishes, and you advance that job then. While agents
-run, don't poll and don't wait: end your turn with a one-line status.
+run, never poll or wait yourself: before you end your turn, make sure the queue
+watcher runs (see **Watching the queue**), then end your turn with a one-line
+status.
 
 Every prompt starts with the job's header: the line `factory/bin/job header
 <id>` prints, copied exactly. It names the job folder, the workspace, the repo,
@@ -173,6 +175,40 @@ When `job queue --startable` exits non-zero, act on any `moved` lines it
 printed as above, tell the user the error it printed on stderr in one line,
 and carry on with the transition: the next `--startable` read runs the sweep
 again.
+
+**Watching the queue.** The `--startable` reads run only at transitions, and
+a step can take most of an hour. So whenever at least one agent is running and
+you're about to end your turn, make sure exactly one `factory/bin/job watch` is
+running. It runs `factory/bin/job queue --peek` (the same rows as
+`--startable`, without its moves) every `queue_poll_seconds`, and exits when
+there is something to do.
+
+- **Starting.** Start it with the Bash tool's `run_in_background`, adding
+  `--ignore <ids>` (comma-separated) when the run's ignore list isn't empty.
+  Its `timeout` must be above `queue_watch_max_seconds`: read that once per
+  run from `config.json` (default 3000) and pass it plus 600 seconds, in ms
+  (3600000 for the default). Keep its task id, and never start a second
+  `job watch` while one runs.
+- **Exit 0 with rows** (`merged?`, `closed?`, `new` or `resume` lines): run
+  `factory/bin/job queue --startable` and act on its lines as above: tell the
+  user each `moved` line, stop the agents of a job moved to `merged` or
+  `delivered`, run `job create` for `new` lines and start them at **intake**,
+  and start `resume` lines. For a `closed?` row about a running job (its issue
+  closed or left the queue), tell the user in one line that the job carries on
+  this run. Add to the run's ignore list the issue of every watcher row that
+  `--startable` printed no `moved`, `new` or `resume` line for, and of every
+  `new` line whose `job create` failed. Then start a new watcher and end your
+  turn.
+- **Exit 0 with `WATCH: IDLE`**: nothing turned up in
+  `queue_watch_max_seconds`. Start a new watcher and end your turn with no
+  status line, or a very short one.
+- **Non-zero exit**: tell the user in one line that mid-step pickup is paused,
+  with the error it printed. Don't start a watcher again until the next
+  transition; the `--startable` reads after each transition carry on.
+
+This doesn't break "never poll": the watcher is a script, so its polling costs
+no tokens, and it wakes you only when there is something to do, or once per
+`queue_watch_max_seconds`.
 
 **intake.** Spawn `intake` with `<header>`. When it returns, read its
 decision:
@@ -416,7 +452,8 @@ read, the per-transition `--startable` reads included, and not after an update.
 3. After every transition, run `factory/bin/job queue --startable` as
    **Advancing a job** says, and start its `resume` lines you aren't already
    running and its `new` lines.
-4. When nothing is queued or running, print `factory/bin/job summary <ids>`
+4. When nothing is queued or running, stop the `job watch` watcher by its task
+   id if one is running. Then print `factory/bin/job summary <ids>`
    for the jobs this run touched, then list what waits on a human: PRs to
    review (merge one to approve it, or give feedback with `/factory`), specs
    held for a decision (approve one or send it back with `/factory`) and
@@ -444,7 +481,10 @@ bare header.
 Run one issue with the same steps. First check for an update and start the
 dashboard, as in **Before step 0** and step 0 above, then look at the queue.
 If `factory/bin/job queue` shows a job for it, resume that job; otherwise
-`factory/bin/job create <n>`. Finish with the summary line for that job.
+`factory/bin/job create <n>`. Before the summary line for that job, which
+finishes the run, stop the `job watch` watcher by its task id if one is
+running. No watcher may be left running after a run ends, including when you
+stop a run early.
 
 ## /factory <anything>
 

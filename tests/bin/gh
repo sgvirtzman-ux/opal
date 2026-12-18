@@ -60,6 +60,10 @@ if args[:2] == ["pr", "view"]:
     # as a timeout would.
     if int(args[2]) in S.get("pr_view_fails", []):
         print("fake gh: timed out", file=sys.stderr); sys.exit(1)
+    # Test only: state key "pr_view_fail_count" (a number) makes the next that many `gh pr view` calls fail.
+    if S.get("pr_view_fail_count"):
+        S["pr_view_fail_count"] -= 1; save()
+        print("fake gh: timed out", file=sys.stderr); sys.exit(1)
     pr = PRS[args[2]]
     fields = flag("--json").split(",")
     out = {"state": pr["state"], "isDraft": pr["draft"]}
