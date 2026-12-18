@@ -380,7 +380,11 @@ with model and token counts per message, to
 with the job's folder, so `factory/bin/job` sums the transcripts that name it
 and prices them with `prices_usd_per_mtok`. The figure is the API-equivalent
 cost of the job's agents; on a subscription it shows relative spend, not your
-bill. The orchestrator's own tokens aren't attributed to a job. The
+bill. The same pass records `tokens` in `job.json`: the input, output,
+cache-write and cache-read tokens of those messages, each message once, with a
+model that has no price still counted. Tokens are the like-for-like measure
+across models and plans, so the pages and `job summary` show both. The
+orchestrator's own tokens are still unattributed to any job. The
 transcript format isn't a documented interface, so a Claude Code update could
 break this.
 
