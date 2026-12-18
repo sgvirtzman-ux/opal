@@ -474,6 +474,22 @@ function elapsed(job) {
   return min >= 60 ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}m` : `${min}m`
 }
 
+// A token count for display: exact under 1,000, then one decimal with k, M or B,
+// rounded half up in integers. Kept equal to floor/data.js's copy (test_floor.py).
+function shortTokens(n) {
+  if (n < 1000) return String(n)
+  for (const [unit, suffix] of [[1e3, 'k'], [1e6, 'M'], [1e9, 'B']]) {
+    const tenths = Math.floor((n + unit / 20) / (unit / 10))
+    if (tenths < 10000 || suffix === 'B') return `${Math.floor(tenths / 10)}.${tenths % 10}${suffix}`
+  }
+}
+
+// `14.4k tokens / $1.23`, or the cost alone for a job with no count.
+function spend(cost, tokens) {
+  const money = `$${Number(cost).toFixed(2)}`
+  return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+}
+
 // The example jobs keep their issue and PR numbers but have no URLs.
 const link = (url, text) =>
   url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : `<span>${text}</span>`
@@ -509,7 +525,7 @@ function card(job, rounds, compact) {
     repoTag(job),
     risk ? `<span class="risk-${esc(risk)}">${esc(risk)}</span>` : '',
     reopen,
-    `<span>$${Number(job.cost_usd).toFixed(2)}</span>`,
+    `<span>${spend(job.cost_usd, job.tokens)}</span>`,
     `<span>${elapsed(job)}</span>`,
   ].join('')
   return `
@@ -569,7 +585,10 @@ async function render() {
   }
   const running = jobs.filter((j) => LIVE.has(j.stage)).length
   const cost = jobs.reduce((sum, j) => sum + Number(j.cost_usd), 0)
-  $('totals').textContent = `${running} running · $${cost.toFixed(2)} API-equivalent`
+  // Tokens add up only the jobs that have a count; jobs from before tokens were recorded show cost alone.
+  const counts = jobs.map((j) => j.tokens).filter((t) => Number.isFinite(t))
+  const tokens = counts.length ? counts.reduce((sum, t) => sum + t, 0) : null
+  $('totals').textContent = `${running} running · ${spend(cost, tokens)} API-equivalent`
 }
 
 async function poll() {
@@ -662,7 +681,7 @@ async function refreshDrawer() {
   const job = jobs.find((j) => j.id === openJobId)
   if (!job) return
   $('d-num').innerHTML = (job.repo ? `${repoTag(job)} · ` : '')
-    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)} · ${elapsed(job)}`)
+    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · ${spend(job.cost_usd, job.tokens)} · ${elapsed(job)}`)
   $('d-title').textContent = job.title
   $('d-links').innerHTML = links(job)
 
