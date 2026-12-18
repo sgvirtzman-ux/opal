@@ -341,9 +341,10 @@ ended in October 2026, so set `done_hide_days` to `null` to see the finished one
 
 Cost is the API-equivalent price of each job's agents, read from Claude Code's
 transcripts. On a subscription plan it shows where the spend goes, not what
-you're billed. Each job also records its token count: the input, output,
-cache-write and cache-read tokens of its agents, every model counted even when
-it has no price. The pages and `job summary` show both, as `14.4k tokens / $1.23`.
+you're billed. Each job also records its token count: the input, output and
+cache-write tokens of its agents, every model counted even when it has no
+price. Cache reads are left out of the count, though they are priced in the
+cost. The pages and `job summary` show both, as `14.4k tokens / $1.23`.
 Jobs from before the count was recorded show their cost alone.
 
 ### Opal Works
