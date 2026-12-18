@@ -489,6 +489,11 @@ check("shortTokens rounds in integers: no toFixed or round",
 hud_src = stripped["floor/hud.js"]
 check("the floor page writes a job's and the total's cost with OW.data.spend, never money(",
       "money(" not in hud_src and hud_src.count("OW.data.spend(") == 4, hud_src.count("OW.data.spend("))
+goods_src = stripped["floor/goods.js"]
+check("goods.js keeps no clock of its own: no performance, Date or document",
+      not re.search(r"\b(performance|Date|document)\b", goods_src), re.findall(r"\b(performance|Date|document)\b", goods_src))
+check("the floor passes each product's overlay the page time, or 0 when frozen, so every counter switches together",
+      "const ms = still ? 0 : performance.now() - t0" in render_src and re.search(r"G\.overlay\(ctx, \{[^}]*\bms\b", render_src) is not None)
 
 # ---- The page's logic, on its own (needs node) -------------------------------
 
@@ -673,6 +678,15 @@ const put = (io, id, stage, extra) => { io.files['jobs/' + id + '/job.json'] = j
   check("shortTokens gives the display rule's table", same(shorts, TOKEN_TEXT.map(([, t]) => t)), shorts)
   check('spend: the count and the cost, or the cost alone with no count',
     OW.data.spend(1.234, 14449) === '14.4k tokens / $1.23' && OW.data.spend(1.5, null) === '$1.50', [OW.data.spend(1.234, 14449), OW.data.spend(1.5, null)])
+  const readings = (view, times) => times.map((ms) => OW.goods.counter(view, ms))
+  const cost = (text) => ({ kind: 'cost', text }), tokens = (text) => ({ kind: 'tokens', text })
+  let shown = readings({ cost: 1.234, tokens: 14449, done: false }, [0, 30000, 60000])
+  check('the counter shows the cost, then the tokens, then the cost again', same(shown, [cost('$1.23'), tokens('14.4k tokens'), cost('$1.23')]), shown)
+  shown = readings({ cost: 1.5, tokens: null, done: false }, [0, 30000, 45000])
+  check('a job with no count keeps its cost on the counter', same(shown, [cost('$1.50'), cost('$1.50'), cost('$1.50')]), shown)
+  shown = [...readings({ cost: 0, tokens: 500, done: false }, [0, 30000]), ...readings({ cost: 2, tokens: 500, done: true }, [0, 30000])]
+  check('no counter for a job with no cost, or a finished one', shown.every((x) => x === null), shown)
+  check('each reading stays up 30 seconds', T.timing.counterMs === 30000, T.timing.counterMs)
   io = folder({ 'config.json': '{}' })
   put(io, '001-t', 'build', { round: 1, tokens: 14449 }); put(io, '002-t', 'build', { round: 1 })
   r = await io.store.poll()

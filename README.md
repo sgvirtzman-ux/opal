@@ -364,8 +364,11 @@ the board's chips: a check for PASS, a wrench for CHANGES, a dashed outline for
 a reviewer on trial. A failed gate bounces the product back to its bench, and
 a reviewer's CHANGES sends it back over the rework rail with a patch for the
 round. When a job merges, the crew that worked on it gather at the quay and it
-leaves by boat. People appear only where a human is involved. Hover or focus a
-product to see its journey; click it for the card's details. The Product Forge
+leaves by boat. People appear only where a human is involved. The faint
+counter above each unfinished product shows its cost and its token count in
+turn, 30 seconds each, every product switching together; a job with no count
+shows its cost. Hover or focus a product to see its journey; click it for the
+card's details. The Product Forge
 and the Inspection Station keep one bay per concurrent job (`concurrency` in
 `config.json`). If more jobs are at one of those stages than it has bays, the
 rest wait in a row of small products on the ground in front of it, with a

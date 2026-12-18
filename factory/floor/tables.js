@@ -206,6 +206,7 @@
       "stampMs": 900,
       "letterMs": 1800,
       "coinMs": 900,
+      "counterMs": 30000,
       "circleMs": 3000,
       "craneMs": 1600,
       "boatMs": 5200,
