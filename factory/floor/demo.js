@@ -29,6 +29,7 @@
   const TERMINAL = new Set(T.terminal)
   const EPOCH = Date.UTC(2026, 0, 5, 9, 0, 0)
   const COST = { intake: 0.04, spec: 0.09, build: 0.31, gate: 0, review: 0.12, approve: 0.05 }
+  const TOKENS = { intake: 48210, spec: 126540, build: 684300, gate: 0, review: 213870, approve: 81460 }
   const FOLDER_ONLY = 1.5 // seconds a job's folder is there before its job.json is
   const EXTRA = 5000 // jobs added by hand count from here, clear of the scripted ones
 
@@ -133,6 +134,7 @@
     let round = 0
     let limit = D.config.max_rounds
     let cost = 0
+    let tokens = 0
     let intake = null // what intake.md says
     let synced = null // what job.json's `intake` says: copied in when the job moves on
     let spec = false
@@ -169,6 +171,7 @@
         if (step.cause !== 'approver') decision = escalation(step.cause, round)
       }
       if (done) cost += step.stage === 'review' ? COST.review * names.length : COST[step.stage] || 0
+      if (done) tokens += step.stage === 'review' ? TOKENS.review * names.length : TOKENS[step.stage] || 0
     }
     const stage = steps[i].stage
     const accepted = synced === 'ACCEPT'
@@ -210,6 +213,7 @@
       gate: now.gate === 'pending' ? null : now.gate,
       reviews: now.reviews,
       cost_usd: Math.round(cost * 100) / 100,
+      tokens,
       started: stamp(s.start + FOLDER_ONLY),
       ended: TERMINAL.has(stage) ? stamp(s.start + s.begins[steps.length - 1]) : null,
     }, null, 2))

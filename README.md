@@ -323,7 +323,7 @@ factory/bin/dashboard
 It serves the `factory/` folder on 127.0.0.1 only, so job files never reach
 your network; `dashboard_port` in `config.json` changes the port. Opened
 straight from disk, the page can't read the jobs and says so. Each job is a card with its issue
-and PR, a row of gate and review chips per round, its risk, cost and
+and PR, a row of gate and review chips per round, its risk, tokens and cost, and
 time. Click a card to read every file the job wrote; each one opens with a
 short summary of what happened in that step. The board's **Factory Floor** link opens
 [Opal Works](#opal-works), the same jobs as an island to watch.
@@ -341,7 +341,10 @@ ended in October 2026, so set `done_hide_days` to `null` to see the finished one
 
 Cost is the API-equivalent price of each job's agents, read from Claude Code's
 transcripts. On a subscription plan it shows where the spend goes, not what
-you're billed.
+you're billed. Each job also records its token count: the input, output,
+cache-write and cache-read tokens of its agents, every model counted even when
+it has no price. The pages and `job summary` show both, as `14.4k tokens / $1.23`.
+Jobs from before the count was recorded show their cost alone.
 
 ### Opal Works
 
@@ -410,7 +413,7 @@ the job waits. A conveyor hum, quieter still, is a setting of its own.
 island, and the keys. No status is a color alone: a check is PASS, a wrench
 CHANGES, an X a failed gate, a dashed outline a reviewer on trial, and each
 cause of an escalation has its own sign. **Items** (`I`) lists every job with
-its stage, round, verdicts and cost, and works with no canvas at all. `Tab`
+its stage, round, verdicts, tokens and cost, and works with no canvas at all. `Tab`
 walks the jobs on the island, then the controls; `Enter` opens the job in
 focus. What just happened runs along the foot of the page in plain words, and
 is read to a screen reader one sentence at a time, never faster than one every
