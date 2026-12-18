@@ -1,6 +1,8 @@
-"""Jira Cloud tracker, end to end: queue, intake comments, replies, labels, the
-ready → start → merged moves, rejects, new issues, ADF conversion, and the
-label and comments of a spec held for the operator's decision (`spec_hold`)."""
+"""Jira Cloud tracker, end to end: queue, intake comments, replies (a resume keeps
+the earlier issue.md as issue-<k>.md beside intake-<k>.md; a failed keep only
+warns), labels, the ready → start → merged moves, rejects, new issues, ADF
+conversion, and the label and comments of a spec held for the operator's
+decision (`spec_hold`)."""
 import json, os, shutil, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -99,8 +101,11 @@ I["PROJ-1"]["comments"].append({"id": "x2", "author": fj.REPORTER, "created": "2
 r = run("queue")
 check("queue: reporter's reply resumes the job", f"resume\tPROJ-1\t{jid}\tneeds-info\tauthor replied" in r.stdout, r.stdout)
 
+before = (jd / "issue.md").read_bytes()
 r = run("advance", "PROJ-1", "intake")
 check("advance by issue key works; intake.md archived", (jd / "intake-1.md").exists() and not (jd / "intake.md").exists())
+check("resume keeps the issue intake read as issue-1.md, beside intake-1.md",
+      (jd / "issue-1.md").read_bytes() == before and (jd / "intake-1.md").exists())
 check("needs-info label removed", "factory:needs-info" not in I["PROJ-1"]["labels"], I["PROJ-1"]["labels"])
 md = (jd / "issue.md").read_text()
 check("issue.md now has factory question and reporter answer, not stranger",
@@ -114,6 +119,25 @@ c = I["PROJ-1"]["comments"][-1]
 check("job comment: posted without factory property", c["properties"] == [] and c["author"]["accountId"] == "acc-operator", json.dumps(c)[:300])
 r = run("queue")
 check("queue: operator's answer resumes the job", "author replied" in r.stdout, r.stdout)
+before = (jd / "issue.md").read_bytes()
+run("advance", jid, "intake")
+check("second resume keeps issue-2.md beside intake-2.md",
+      (jd / "issue-2.md").read_bytes() == before and (jd / "intake-2.md").exists())
+check("second resume: issue.md has the operator's answer", "Use the existing palette." in (jd / "issue.md").read_text())
+
+# A failed keep only warns: the resume still archives intake.md, rewrites issue.md and drops the label.
+(jd / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- again\n\n## Questions\n1. Which shade?\n")
+run("advance", jid, "needs-info")
+(jd / "issue.md").unlink()
+r = run("advance", jid, "intake", ok=False)
+check("failed keep: advance exits 0 and warns about issue.md",
+      r.returncode == 0 and any(l.startswith(f"job: warning: {jid}: ") and "issue.md" in l for l in r.stderr.splitlines()),
+      r.stdout + r.stderr)
+check("failed keep: intake-3.md archived, no issue-3.md, issue.md rewritten",
+      (jd / "intake-3.md").exists() and not (jd / "issue-3.md").exists() and (jd / "issue.md").exists())
+check("failed keep: needs-info label removed", "factory:needs-info" not in I["PROJ-1"]["labels"], I["PROJ-1"]["labels"])
+(jd / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- last\n\n## Questions\n1. Which tone?\n")
+run("advance", jid, "needs-info")
 
 # Reject a waiting job.
 run("reject", jid, stdin="Not this quarter.\n")
