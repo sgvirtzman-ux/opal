@@ -1,9 +1,11 @@
 """Cost and tokens, end to end: the subagent transcripts Claude Code writes under
 $CLAUDE_CONFIG_DIR, priced and counted into job.json by `job sync`, and shown by
 `job summary`. GitHub tracker (fake `gh`), git code host. A new job starts at 0
-tokens; a message repeated in a transcript counts once; a model with no price
-counts its tokens but not its cost, with the warning; a transcript for another
-job adds nothing; the shortened count matches the display rule."""
+tokens; tokens are input, output and cache writes, while cache reads are priced
+but not counted, so a cache-read-only message adds cost and no tokens; a message
+repeated in a transcript counts once; a model with no price counts its tokens but
+not its cost, with the warning; a transcript for another job adds nothing; the
+shortened count matches the display rule."""
 import importlib.machinery, importlib.util, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -61,9 +63,10 @@ check("(a) job summary shows 0 tokens / $0.00 for it", "0 tokens / $0.00" in row
 
 # ================= (b) sync from transcripts ==================
 print("--- job sync from transcripts")
-# model-a: 10,000 in, 20,000 out, 30,000 cache writes (10,000 of them 1h), 400,000 cache reads = 460,000 tokens,
+# Cache reads are priced but not counted in the tokens.
+# model-a: 10,000 in, 20,000 out, 30,000 cache writes (10,000 of them 1h), 400,000 cache reads = 60,000 tokens,
 #   30,000 + 300,000 + 20,000*3.75 + 10,000*6 + 120,000 = 585,000 / 1e6 = $0.585. Written twice: counted once.
-# model-b: 2,000 in, 8,000 out, 12,000 cache writes (5m), 90,000 cache reads = 112,000 tokens,
+# model-b: 2,000 in, 8,000 out, 12,000 cache writes (5m), 90,000 cache reads = 22,000 tokens,
 #   2,000 + 40,000 + 15,000 + 9,000 = 66,000 / 1e6 = $0.066.
 # model-unpriced: 1,000 in, 500 out = 1,500 tokens, no cost.
 A = {"input_tokens": 10000, "output_tokens": 20000, "cache_creation_input_tokens": 30000,
@@ -73,31 +76,33 @@ U = {"input_tokens": 1000, "output_tokens": 500, "cache_creation_input_tokens": 
 transcript("session-1", "a1", a, [("msg-a", "model-a", A), ("msg-a", "model-a", A), ("msg-b", "model-b", B),
                                   ("msg-u", "model-unpriced", U)])
 # ================= (c) another job's transcript ==================
-# Names b's folder: model-a, 2,000 out = 2,000 tokens, $0.03. None of it is a's.
-transcript("session-2", "b1", b, [("msg-c", "model-a", {"input_tokens": 0, "output_tokens": 2000})])
+# Names b's folder: model-a, 2,000 out = 2,000 tokens, $0.03; then model-a, 100,000 cache reads only = 0 tokens,
+#   100,000 * 0.30 / 1e6 = $0.03. So b is at 2,000 tokens, $0.06. None of it is a's.
+transcript("session-2", "b1", b, [("msg-c", "model-a", {"input_tokens": 0, "output_tokens": 2000}),
+                                  ("msg-r", "model-a", {"cache_read_input_tokens": 100000})])
 
 r = f.job("sync", a)
 s = f.state(a)
 check("(b) job sync: tokens is the exact sum, the repeat counted once and the unpriced model included",
-      s["tokens"] == 460000 + 112000 + 1500 and isinstance(s["tokens"], int), s["tokens"])
+      s["tokens"] == 60000 + 22000 + 1500 and isinstance(s["tokens"], int), s["tokens"])
 check("(b) job sync: cost_usd prices only the priced messages, the repeat once", s["cost_usd"] == 0.65, s["cost_usd"])
 check("(b) the run printed the no-price warning",
       "job: warning: no price for model model-unpriced in factory/config.json prices_usd_per_mtok; "
       "its tokens are left out of cost_usd" in r.stderr, r.stderr)
 check("(c) a transcript naming another job's folder adds nothing to this one",
-      s["tokens"] == 573500 and s["cost_usd"] == 0.65, s)
+      s["tokens"] == 83500 and s["cost_usd"] == 0.65, s)
 f.job("sync", b)
-check("(c) ...and is counted for the job it names", f.state(b)["tokens"] == 2000 and f.state(b)["cost_usd"] == 0.03,
-      f.state(b))
+check("(c) ...and is counted for the job it names, the cache-read-only message adding cost but no tokens",
+      f.state(b)["tokens"] == 2000 and f.state(b)["cost_usd"] == 0.06, f.state(b))
 
 # ================= (d) job summary ==================
 print("--- job summary")
 out = f.job("summary").stdout
 lines = out.strip().splitlines()
-check("(d) the cost column shows the job's tokens and cost", "573.5k tokens / $0.65" in row(out, a), out)
+check("(d) the cost column shows the job's tokens and cost", "83.5k tokens / $0.65" in row(out, a), out)
 check("(d) the header keeps `cost`", lines[0].split()[-2:] == ["cost", "time"], lines[0])
 check("(d) the last line sums tokens and cost over the jobs",
-      lines[-1] == "total 575.5k tokens / $0.68 (API-equivalent, factory agents only)", lines[-1])
+      lines[-1] == "total 85.5k tokens / $0.71 (API-equivalent, factory agents only)", lines[-1])
 
 # ================= (e) the shortened count ==================
 print("--- short_tokens")

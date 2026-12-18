@@ -672,7 +672,9 @@ def usage(job):
     Claude Code writes each subagent's messages, with model and token usage, to
     <config>/projects/<project>/<session>/subagents/agent-<id>.jsonl. Every
     factory prompt starts with `Job folder: <path>`, which ties a transcript to
-    its job across sessions. The token total counts every message, priced or not.
+    its job across sessions. The token total counts the input, output and cache-write
+    tokens of every message, priced or not; cache reads are left out of it but priced
+    in the cost.
     """
     needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
@@ -690,8 +692,8 @@ def usage(job):
                     usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
         for model, u in usage_by_message.values():
             tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
-                      + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0))
-            if tokens == 0:
+                      + u.get("cache_creation_input_tokens", 0))
+            if tokens == 0 and not u.get("cache_read_input_tokens", 0):
                 continue
             total_tokens += tokens
             if model not in prices:
