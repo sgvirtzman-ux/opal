@@ -5,6 +5,9 @@
 - job.json locking works through msvcrt when fcntl is missing;
 - the gate's checks lock works through msvcrt too: a second run waits for the
   first, and gives up after its timeout when the first never lets go;
+- save() tries a replace of job.json again while a reader has it open, and
+  `job queue --peek`'s unlocked read tries again after a sharing error or a
+  half-written file;
 - the gate picks Git Bash on Windows, never C:\\Windows\\System32\\bash.exe (WSL).
 """
 import multiprocessing as mp
@@ -106,6 +109,87 @@ def checks_lock_cases():
     check("msvcrt checks lock: a run gives up after the timeout when the first never lets go",
           not got and 1.9 <= waited < 5 and said == 1, (got, waited, said))
 
+# ---- unlocked reads: save()'s replace and --peek's read ------------------------
+def job_function(name):
+    """One top-level function's source from factory/bin/job."""
+    start = SRC.index(f"\ndef {name}(") + 1
+    return SRC[start:SRC.index("\n\n\n", start)]
+
+class Refused(Exception):
+    pass
+
+def sharing_violation():
+    return PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+def unlocked_read_cases():
+    import json, pathlib
+    jobs = workdir("unlocked-read")
+    (jobs / "007-x").mkdir()
+    path = jobs / "007-x" / "job.json"
+    path.write_text('{"id": "007-x", "v": 0}\n', encoding="utf-8")
+    ns = {"json": json, "time": time, "job_dir": lambda i: jobs / i, "log_events": lambda job: None, "_on_disk": {},
+          "Refused": Refused}
+    exec(job_function("save"), ns)
+    exec(job_function("read_job"), ns)
+    read = lambda: json.loads(path.read_text(encoding="utf-8"))
+
+    # Windows refuses to replace job.json while a reader has it open.
+    real_replace, refusals = pathlib.Path.replace, {"left": 0}
+    def replace(self, target):
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise sharing_violation()
+        return real_replace(self, target)
+    pathlib.Path.replace = replace
+    try:
+        refusals["left"] = 2
+        ns["save"]({"id": "007-x", "v": 1})
+        check("save(): a replace refused twice (a reader has job.json open) is tried again and lands",
+              refusals["left"] == 0 and read() == {"id": "007-x", "v": 1}, (refusals, read()))
+        refusals["left"], t = 10 ** 9, time.monotonic()
+        try:
+            ns["save"]({"id": "007-x", "v": 2})
+            raised = None
+        except PermissionError as e:
+            raised = e
+        took = time.monotonic() - t
+        check("save(): a replace refused every time raises PermissionError within 3 seconds",
+              raised is not None and took < 3 and read() == {"id": "007-x", "v": 1}, (raised, took))
+    finally:
+        pathlib.Path.replace = real_replace
+
+    # The unlocked reader hits a sharing error, or a file mid-write, and tries again.
+    real_read, faults = pathlib.Path.read_text, []
+    def read_text(self, *a, **k):
+        if self.name == "job.json" and faults:
+            fault = faults.pop(0) if faults[0] != "always" else "always"
+            if fault == "partial":
+                return '{"id": "007-'
+            raise sharing_violation()
+        return real_read(self, *a, **k)
+    pathlib.Path.read_text = read_text
+    try:
+        faults[:] = ["denied", "denied"]
+        got = ns["read_job"]("007-x")
+        check("--peek's read: refused twice with PermissionError, it tries again and returns the job",
+              got == {"id": "007-x", "v": 1} and not faults, (got, faults))
+        faults[:] = ["partial", "denied", "partial"]
+        got = ns["read_job"]("007-x")
+        check("--peek's read: incomplete JSON on its first attempts, it tries again and returns the job",
+              got == {"id": "007-x", "v": 1} and not faults, (got, faults))
+        faults[:], t = ["always"], time.monotonic()
+        try:
+            ns["read_job"]("007-x")
+            err = None
+        except Refused as e:
+            err = str(e)
+        took = time.monotonic() - t
+        check("--peek's read: refused every time, it gives up after about a second with an error naming the job",
+              err is not None and "007-x" in err and 0.9 <= took < 3, (err, took))
+    finally:
+        pathlib.Path.read_text = real_read
+    check("--peek's read: a job folder deleted since it was listed is skipped", ns["read_job"]("008-gone") is None)
+
 # ---- Git Bash finder ----------------------------------------------------------
 def finder_cases():
     sys.path.insert(0, str(LIB))
@@ -148,5 +232,6 @@ if __name__ == "__main__":
     release.set(); a.join(); waited = out.get(timeout=5); b.join()
     check("msvcrt lock: a second process waits for the first", held and waited >= 0.9, waited)
     checks_lock_cases()
+    unlocked_read_cases()
     finder_cases()
     check.finish()
