@@ -656,11 +656,15 @@ def transcripts_dir():
     return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
 
 
-def prompt_text(line):
-    content = json.loads(line)["message"]["content"]
+def prompt_text(entry):
+    """The text of a transcript's prompt entry, or None when its message or content can't be read."""
+    msg = entry["message"]
+    content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, str):
         return content
-    return " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+    if isinstance(content, list):
+        return " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return None
 
 
 _unpriced = set()
@@ -674,19 +678,36 @@ def usage(job):
     factory prompt starts with `Job folder: <path>`, which ties a transcript to
     its job across sessions. The token total counts the input, output and cache-write
     tokens of every message, priced or not; cache reads are left out of it but priced
-    in the cost.
+    in the cost. The prompt is the transcript's first user line: lines before it (such as
+    queued-command attachments) are skipped, and a transcript whose prompt can't be read
+    belongs to no job.
     """
     needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
     total, total_tokens = 0.0, 0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         with path.open(encoding="utf-8") as f:
-            first = f.readline()
-            if not first or needle not in prompt_text(first):
+            prompt = None
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    break
+                if not isinstance(entry, dict):
+                    break
+                if entry.get("type") == "user" and "message" in entry:
+                    prompt = prompt_text(entry)
+                    break
+            if prompt is None or needle not in prompt:
                 continue
             usage_by_message = {}
             for line in f:
-                entry = json.loads(line)
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
                 msg = entry.get("message")
                 if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
                     usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
