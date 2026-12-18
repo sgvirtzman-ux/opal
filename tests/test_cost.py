@@ -5,7 +5,11 @@ tokens; tokens are input, output and cache writes, while cache reads are priced
 but not counted, so a cache-read-only message adds cost and no tokens; a message
 repeated in a transcript counts once; a model with no price counts its tokens but
 not its cost, with the warning; a transcript for another job adds nothing; the
-shortened count matches the display rule."""
+shortened count matches the display rule. A transcript's prompt is its first user
+line: attachment lines before it are skipped, a malformed line after it (a cut-off
+last line too) is skipped and the rest counted, and a transcript with no prompt
+or a bad first line counts toward no job while `sync`, `route` and `summary` still
+work."""
 import importlib.machinery, importlib.util, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -21,7 +25,8 @@ ghdir = workdir("cost-gh")
 state, log = ghdir / "gh_state.json", ghdir / "gh_log.jsonl"
 state.write_text(json.dumps({"issues": {n: {"title": t, "body": "b", "author": "alice", "labels": ["factory"],
                                             "state": "OPEN", "comments": []}
-                                        for n, t in {"1": "Counted job", "2": "Other job"}.items()}}))
+                                        for n, t in {"1": "Counted job", "2": "Other job",
+                                                     "3": "Attachment job"}.items()}}))
 log.write_text("")
 
 
@@ -113,5 +118,78 @@ TABLE = {0: "0", 999: "999", 1000: "1.0k", 1250: "1.3k", 14449: "14.4k", 14450: 
          999950: "1.0M", 2345678: "2.3M", 999950000: "1.0B", 1234567890: "1.2B"}
 got = {n: job.short_tokens(n) for n in TABLE}
 check("(e) short_tokens gives the display rule's table", got == TABLE, got)
+
+# ================= (f) attachment lines before the prompt ==================
+print("--- transcripts that don't start with the prompt")
+
+
+def plant(session, agent, lines):
+    """A subagent transcript of these lines, a dict written as JSON and a str as it is, with no final newline."""
+    path = PROJECT / session / "subagents" / f"agent-{agent}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(l if isinstance(l, str) else json.dumps(l) for l in lines))
+
+
+def prompt(jid):
+    folder = (ROOT / "factory/jobs" / jid).as_posix()
+    return {"type": "user", "message": {"role": "user", "content": f"Job: {jid}. Job folder: {folder}/. Build."}}
+
+
+def reply(mid, output_tokens):
+    return {"type": "assistant", "message": {"id": mid, "model": "model-a", "usage": {"output_tokens": output_tokens}}}
+
+
+def attachment(text):
+    return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text}}
+
+
+c = f.job("create", "3").stdout.strip()
+# Two queued-command attachments, then c's prompt: model-a, 4,000 out = 4,000 tokens, 4,000 * 15 / 1e6 = $0.06.
+plant("session-3", "c1", [attachment("first queued"), attachment("second queued"), prompt(c), reply("msg-c1", 4000)])
+r = f.job("sync", c, ok=False)
+check("(f) job sync exits 0 with attachment lines before the prompt", r.returncode == 0, r.stderr)
+check("(f) ...and counts that transcript toward the job its prompt names",
+      f.state(c)["tokens"] == 4000 and f.state(c)["cost_usd"] == 0.06, f.state(c))
+
+# ================= (g) malformed lines after the prompt ==================
+# c's prompt, model-a 2,000 out, a line that isn't JSON, model-a 2,000 out, a cut-off last line:
+#   both messages count, 4,000 tokens, $0.06. So c is at 8,000 tokens, $0.12.
+plant("session-3", "c2", [prompt(c), reply("msg-c2", 2000), "not json {", reply("msg-c3", 2000),
+                          '{"type": "assistant", "mess'])
+r = f.job("sync", c, ok=False)
+check("(g) job sync exits 0 with a malformed line and a cut-off last line after the prompt", r.returncode == 0, r.stderr)
+check("(g) ...and counts both messages, the one after the malformed line too",
+      f.state(c)["tokens"] == 8000 and f.state(c)["cost_usd"] == 0.12, f.state(c))
+
+# ================= (h) no prompt, or a bad first line ==================
+# No user line at all, though an attachment names c's folder: 50,000 out counts toward no job.
+plant("session-4", "x1", [attachment(f"Job folder: {(ROOT / 'factory/jobs' / c).as_posix()}/"),
+                          reply("msg-x1", 50000)])
+# A first line that isn't JSON ends the search, so the prompt naming a's folder after it doesn't count: 10,000 out.
+plant("session-4", "x2", ["not json", prompt(a), reply("msg-x2", 10000)])
+synced = {j: f.job("sync", j, ok=False) for j in (a, b, c)}
+check("(h) job sync exits 0 for every job with a no-prompt and a bad-first-line transcript planted",
+      all(r.returncode == 0 for r in synced.values()), {j: r.stderr for j, r in synced.items()})
+check("(h) ...and neither transcript counts toward any job",
+      (f.state(a)["tokens"], f.state(a)["cost_usd"], f.state(b)["tokens"], f.state(b)["cost_usd"],
+       f.state(c)["tokens"], f.state(c)["cost_usd"]) == (83500, 0.65, 2000, 0.06, 8000, 0.12),
+      [(f.state(j)["tokens"], f.state(j)["cost_usd"]) for j in (a, b, c)])
+
+# ================= (i) route ==================
+(f.dir(c) / "intake.md").write_text("DECISION: ACCEPT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- ok\n\n"
+                                    "## Scope\nDo it.\n")
+r = f.bin("route", c, ok=False)
+check("(i) route exits 0 with all four transcripts planted and records the job's agents",
+      r.returncode == 0 and f.state(c).get("agents"), r.stdout + r.stderr)
+
+# ================= (j) job summary ==================
+r = f.job("summary", ok=False)
+lines = r.stdout.strip().splitlines()
+check("(j) job summary exits 0 with all four transcripts planted", r.returncode == 0, r.stderr)
+check("(j) ...lists each job's tokens and cost",
+      "83.5k tokens / $0.65" in row(r.stdout, a) and "2.0k tokens / $0.06" in row(r.stdout, b)
+      and "8.0k tokens / $0.12" in row(r.stdout, c), r.stdout)
+check("(j) ...and the last line sums all three",
+      lines[-1:] == ["total 93.5k tokens / $0.83 (API-equivalent, factory agents only)"], lines[-1:])
 
 check.finish()
