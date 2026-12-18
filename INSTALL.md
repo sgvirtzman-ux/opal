@@ -281,6 +281,17 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   another checks run in the same worktree before it reports `GATE: BUSY`.
   Make it longer than two checks runs take, since a run can wait behind the
   builder's stop hook and its `gate --try`.
+- `queue_poll_seconds` (optional, default 60, at least 30): how often `job
+  watch` reads the queue while agents run, so a ticket labeled mid-step, or a
+  job merged by hand, is picked up before the step ends. Raise it for a
+  tracker with tight rate limits: each poll costs one queue listing, one PR or
+  branch check per unfinished job with code, and one fetch per needs-info job.
+  In git mode each poll also runs `git fetch origin <base>` in the repo's
+  clone. That is the only change `job queue --peek` makes outside
+  `factory/jobs/`: it moves `origin/<base>` and never touches a worktree.
+- `queue_watch_max_seconds` (optional, default 3000, at most 6600): how long
+  one watcher runs before it exits with `WATCH: IDLE` and the orchestrator
+  starts another. It stays under the 2-hour cap on background commands.
 - `ports`: move `base` if the project already uses ports 5100–5199.
 - `dashboard_port`: move it from 8000 if something on this machine already
   uses that port.

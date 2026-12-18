@@ -29,6 +29,12 @@ Usage:
   job queue --startable          the same sweep, printing only a `moved` row for each job it moved,
                                  then the `new` rows and replied `resume` rows that fit a free slot;
                                  nothing when there is nothing to do
+  job queue --peek               --startable's rows without its moves or job locks: `merged?` or `closed?`
+                                 for each job it would move or whose issue left the queue, then the same
+                                 `new` and replied `resume` rows; changes nothing
+  job watch [--ignore <ids>]     `queue --peek` every queue_poll_seconds, run in the background: exits 0
+                                 printing its rows whose issue isn't in --ignore (ids, commas), or
+                                 `WATCH: IDLE` after queue_watch_max_seconds; exits 1 after 3 failed polls
   job create <issue>             new job for an open `factory` issue; prints the job id. An issue
                                  whose job finished (merged, delivered or rejected) and that was
                                  reopened since gets a new job, linked to the old one. A reopened
@@ -89,6 +95,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -301,7 +308,17 @@ def save(job):
     tmp = path.with_suffix(".tmp")
     text = json.dumps(job, indent=2) + "\n"
     tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    # On Windows the replace fails while another process has job.json open, as `job queue --peek` and
+    # the dashboard do for a moment without a lock: try again for a while.
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            tmp.replace(path)
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
     log_events(job)
     _on_disk[job["id"]] = json.loads(text)
 
@@ -392,6 +409,35 @@ def all_jobs():
         return []
     paths = [p for p in JOBS.iterdir() if (p / "job.json").exists() and p.name[:3].isdigit()]
     return [load(p.name) for p in sorted(paths, key=lambda p: job_number(p.name))]
+
+
+def read_job(job_id):
+    """Read a job without its lock, for `job queue --peek`. A read that fails (Windows refuses one while
+    save() replaces the file) or gives text that isn't whole JSON is tried again for about a second.
+    None when the job's folder was deleted since it was listed."""
+    path = job_dir(job_id) / "job.json"
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except OSError as e:
+            if isinstance(e, FileNotFoundError) and not job_dir(job_id).exists():
+                return None
+            error = e
+        except ValueError as e:
+            error = e
+        if time.monotonic() >= deadline:
+            raise Refused(f"can't read {job_id}'s job.json: {error}")
+        time.sleep(0.05)
+
+
+def peek_jobs():
+    """Every job, oldest first, as all_jobs() but read without their locks (read_job)."""
+    if not JOBS.exists():
+        return []
+    paths = [p for p in JOBS.iterdir() if (p / "job.json").exists() and p.name[:3].isdigit()]
+    jobs = [read_job(p.name) for p in sorted(paths, key=lambda p: job_number(p.name))]
+    return [j for j in jobs if j is not None]
 
 
 def jobs_for(issue_id):
@@ -1644,13 +1690,18 @@ def cmd_create(arg):
     print(job_id)
 
 
-def queue_rows(on_moved=None):
+def queue_rows(on_moved=None, peek=False):
     """The sweep `job queue` runs, and its rows: (every row, in the order to start them; the `resume`
     and `new` rows among them that fit in the concurrency slots, in the same order; a `moved` row for
     each job the sweep moved, in the order it moved them). Rows that don't fit show as `hold` until a
     running job finishes. on_moved, when given, gets each `moved` row as soon as the sweep records it
-    (--startable prints it then), so a later failure in the sweep can't lose a move already saved."""
-    everything = all_jobs()
+    (--startable prints it then), so a later failure in the sweep can't lose a move already saved.
+
+    With peek (`queue --peek`), the sweep moves nothing and takes no job lock: it reads the jobs with
+    peek_jobs(), and in place of each `moved` row it reports a `merged?` or `closed?` row in the job's
+    current stage, for a move to merged or delivered (the job counts as moved for the rest of the rows,
+    in memory only) and for a running job whose issue left the queue."""
+    everything = peek_jobs() if peek else all_jobs()
     jobs = {j["issue"]: j for j in everything}  # the latest job per issue
     moved = []
 
@@ -1659,22 +1710,29 @@ def queue_rows(on_moved=None):
         if on_moved:
             on_moved(moved[-1])
 
+    def move(j, stage, action, why):
+        if peek:
+            moved.append((action, j["issue"], j["id"], j["stage"], why))
+            j["stage"] = stage
+        else:
+            old = j["stage"]
+            save(advance(sync(j), stage))
+            moved_row(j, old, why)
+
     # Finished jobs whose worktree couldn't be removed then: try again, quietly.
     for j in everything:
-        if j.get("worktree_left") and j["stage"] in TERMINAL:
+        if j.get("worktree_left") and j["stage"] in TERMINAL and not peek:
             remove_worktree(j, quiet=True)
             save(j)
     # A job is done once its work is merged: its PR on GitHub, or its branch on
     # the base branch in git mode.
     for j in jobs.values():
         if j["stage"] not in TERMINAL and deliverables.has_code(j) and host(j) and host(j).is_merged(j):
-            old = j["stage"]
-            save(advance(sync(j), "merged"))
-            moved_row(j, old, f"PR #{j['pr']} merged outside the factory" if j["pr"]
-                      else f"{j['branch']} merged into {base(j)} outside the factory")
+            move(j, "merged", "merged?", f"PR #{j['pr']} merged outside the factory" if j["pr"]
+                 else f"{j['branch']} merged into {base(j)} outside the factory")
     # A PR submitted to GitHub that hasn't merged: still set to merge, or closed, moved or out of the queue.
     for j in jobs.values():
-        if submitted(j):
+        if submitted(j) and not peek:
             stage, _ = settle_submitted(j)
             if stage != "merging":
                 moved_row(j, "merging", f"PR #{j['pr']} merged from the merge queue" if stage == "merged"
@@ -1689,8 +1747,7 @@ def queue_rows(on_moved=None):
     for n, j in jobs.items():
         if j["stage"] == "handoff" and deliverables.kind(j) == "files" and (n not in open_numbers or j.get("ticket")):
             if not tracker().fetch(track(j))["open"]:
-                save(advance(sync(j), "delivered"))
-                moved_row(j, "handoff", "ticket closed after its files ran")
+                move(j, "delivered", "closed?", "ticket closed after its files ran")
             elif n in open_numbers:
                 pass  # still waiting; its row comes below
             elif j.get("ticket"):
@@ -1753,6 +1810,8 @@ def queue_rows(on_moved=None):
     for n, j in sorted(jobs.items(), key=lambda kv: issue_sort_key(kv[0])):
         if n not in open_numbers and j["stage"] not in TERMINAL | WAITING:
             other_rows.append(("skip", n, j["id"], j["stage"], f"issue is closed or no longer labeled {LABELS['queue']}"))
+            if peek:
+                moved.append(("closed?",) + other_rows[-1][1:])
     # Jobs already in a running stage hold a slot whether or not an agent is on them.
     slots = CONCURRENCY - len(running(jobs.values()))
     rows, admitted = list(running_rows), []
@@ -1766,14 +1825,66 @@ def queue_rows(on_moved=None):
     return rows + other_rows, admitted, moved
 
 
-def cmd_queue(startable=False):
+def cmd_queue(startable=False, peek=False):
     """Every row; with --startable, only the jobs the sweep moved, each printed as the sweep records it,
-    then the rows to start now."""
+    then the rows to start now; with --peek, the moves --startable would make as `merged?` and `closed?`
+    rows, then the same rows to start, all printed once the sweep is done."""
     def out(row):
         print("\t".join(str(c) for c in row), flush=True)
-    rows, admitted, _ = queue_rows(out if startable else None)
-    for row in (admitted if startable else rows):
+    rows, admitted, moved = queue_rows(out if startable else None, peek=peek)
+    for row in (moved + admitted if peek else admitted if startable else rows):
         out(row)
+
+
+def cmd_watch(ignore):
+    """Run `job queue --peek` every queue_poll_seconds until it prints a row whose issue isn't in
+    ignore (print those rows), queue_watch_max_seconds pass (print `WATCH: IDLE`), or 3 polls in a row
+    fail (exit 1). Each poll is a fresh process, so no job lock or tracker state outlives it; this one
+    loads no job and calls no tracker or code host."""
+    poll = CONFIG.get("queue_poll_seconds", 60)
+    if isinstance(poll, bool) or not isinstance(poll, (int, float)) or not poll >= 30:
+        die(f"config.json queue_poll_seconds must be a number of seconds, at least 30, not {json.dumps(poll)}")
+    most = CONFIG.get("queue_watch_max_seconds", 3000)
+    if isinstance(most, bool) or not isinstance(most, (int, float)) or not 0 < most <= 6600:
+        die(f"config.json queue_watch_max_seconds must be a number of seconds, more than 0 and at most 6600, "
+            f"not {json.dumps(most)}")
+    # Test only: the suites poll faster than the 30-second minimum. Real installs never set it.
+    test_poll = os.environ.get("FACTORY_TEST_POLL_SECONDS")
+    if test_poll:
+        try:
+            poll = float(test_poll)
+        except ValueError:
+            poll = 0
+        if not poll > 0:
+            die(f"FACTORY_TEST_POLL_SECONDS must be a positive number of seconds, not {test_poll}")
+    ignored = {i.strip() for i in ignore.split(",")} - {""}
+    start = time.monotonic()
+    deadline, due, failed = start + most, start + poll, 0
+    while due < deadline:  # never start a poll after the deadline
+        time.sleep(max(0, due - time.monotonic()))
+        try:
+            # Through this Python: Windows can't run a script by its #! line.
+            res = subprocess.run([sys.executable, str(BIN / "job"), "queue", "--peek"], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=300)
+            error = None if res.returncode == 0 else (
+                (res.stderr.strip().splitlines() or [f"exited {res.returncode} with nothing on stderr"])[-1])
+        except subprocess.TimeoutExpired:
+            error = "timed out"
+        if error is None:
+            failed = 0
+            rows = [line for line in res.stdout.splitlines()
+                    if line.strip() and (line.split("\t") + [""])[1] not in ignored]
+            if rows:
+                print("\n".join(rows))
+                return
+        else:
+            failed += 1
+            print(f"job: watch: poll failed ({failed} of 3): {error}", file=sys.stderr, flush=True)
+            if failed == 3:
+                die(f"watch: 3 polls failed in a row: {error}")
+        due = time.monotonic() + poll
+    time.sleep(max(0, deadline - time.monotonic()))
+    print("WATCH: IDLE")
 
 
 def cmd_merge(job):
@@ -2134,8 +2245,10 @@ def main(argv):
         return
     cmd, args = argv[0], argv[1:]
     try:
-        if cmd == "queue" and args in ([], ["--startable"]):
-            cmd_queue(startable=bool(args))
+        if cmd == "queue" and args in ([], ["--startable"], ["--peek"]):
+            cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"])
+        elif cmd == "watch" and (not args or len(args) == 2 and args[0] == "--ignore"):
+            cmd_watch(args[1] if args else "")
         elif cmd == "create" and len(args) == 1:
             cmd_create(args[0])
         elif cmd == "advance" and (len(args) == 2 or len(args) == 3 and args[2] == "--reviewer-failed"):
