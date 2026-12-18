@@ -382,7 +382,10 @@ the queue and resumes every job from its stage.
 with model and token counts per message, to
 `~/.claude/projects/<project>/<session>/subagents/`. Every factory prompt starts
 with the job's folder, so `factory/bin/job` sums the transcripts that name it
-and prices them with `prices_usd_per_mtok`. The figure is the API-equivalent
+and prices them with `prices_usd_per_mtok`. The prompt is the transcript's
+first user line, so lines Claude Code writes before it (such as queued-command
+attachments) are skipped, and a transcript that can't be read that way belongs
+to no job instead of stopping the factory. The figure is the API-equivalent
 cost of the job's agents; on a subscription it shows relative spend, not your
 bill. The same pass records `tokens` in `job.json`: the input, output and
 cache-write tokens of those messages, each message once, with a model that has
