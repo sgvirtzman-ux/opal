@@ -870,12 +870,12 @@
       occluded(s.x, s.y, at, 60 * k, draw, Math.max(156 * k, s.carried ? 4.4 * UP * cam.zoom : 0))
     }
 
-    function drawOverlay(s) {
+    function drawOverlay(s, ms) {
       const at = screen(s.x, s.y, s.z)
       ctx.save()
       ctx.globalAlpha = s.alpha
       ctx.translate(at.x, at.y)
-      G.overlay(ctx, { view: s.view, raw: s.target.raw, k: cam.zoom * s.scale * PRODUCT, t: amb, calm, coinPop: since(s.pops.coin, TM.coinMs), sealPop: s.pops.seal && since(s.pops.seal.at, TM.sealMs) < 1 ? { name: s.pops.seal.name, t: since(s.pops.seal.at, TM.sealMs) } : null })
+      G.overlay(ctx, { view: s.view, raw: s.target.raw, k: cam.zoom * s.scale * PRODUCT, t: amb, calm, ms, coinPop: since(s.pops.coin, TM.coinMs), sealPop: s.pops.seal && since(s.pops.seal.at, TM.sealMs) < 1 ? { name: s.pops.seal.name, t: since(s.pops.seal.at, TM.sealMs) } : null })
       ctx.restore()
     }
 
@@ -1466,7 +1466,9 @@
           ctx.restore()
         }
       })
-      for (const s of sprites.values()) if (s.alpha > 0 && !s.target.plain) guard('a label', () => drawOverlay(s))
+      // One clock for every counter, so they all switch together; a frozen floor always shows the cost.
+      const ms = still ? 0 : performance.now() - t0
+      for (const s of sprites.values()) if (s.alpha > 0 && !s.target.plain) guard('a label', () => drawOverlay(s, ms))
       guard('the air', drawAir)
       if (juice.run < 0.999) {
         // The power is out: what is left of the light is a glimmer.

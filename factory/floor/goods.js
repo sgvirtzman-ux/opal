@@ -12,7 +12,7 @@
      repo        a pennant in the repo's color, the board's color for it
      reopened    a RETURN sticker
      split       a small parcel per other repo, in that repo's color
-     cost        a faint coin counter above it
+     cost        a faint counter above it, its cost and its tokens in turn
      escalated   a placard with the cause's shape: a padlock (or a key), a
                  bolt, a cog, a fork, a burst
 
@@ -399,6 +399,13 @@
 
   // ---- What is written over a product --------------------------------------------
 
+  // What the counter shows at page time ms: the cost, then the tokens, counterMs each, on one clock for every job.
+  function counter(view, ms) {
+    if (!(view.cost > 0) || view.done) return null
+    if (Number.isFinite(view.tokens) && Math.floor(ms / T.timing.counterMs) % 2 === 1) return { kind: 'tokens', text: `${OW.data.shortTokens(view.tokens)} tokens` }
+    return { kind: 'cost', text: `$${view.cost.toFixed(2)}` }
+  }
+
   // Drawn in screen pixels around the product's spot; k is how large the product is drawn.
   function overlay(g, o) {
     const view = o.view
@@ -422,21 +429,25 @@
       g.restore()
       y -= s * 1.6
     }
-    if (view.cost > 0 && !view.done) {
-      // The coin counter: faint, and it only moves when the cost does.
+    const shown = counter(view, o.ms)
+    if (shown) {
+      // The counter: faint, and it only moves when the cost does. The tokens reading is a plain cut, with no coin.
       const px = clamp(9 * k, 8, 12)
-      const text = `$${view.cost.toFixed(2)}`
+      const text = shown.text
       g.font = `500 ${px}px ${MONO}`
       const w = g.measureText(text).width
       const lift = (1 - A.easeOut(clamp(o.coinPop === undefined ? 1 : o.coinPop, 0, 1))) * 7
+      const x = shown.kind === 'cost' ? -w / 2 + px * 0.42 : -w / 2
       g.globalAlpha = 0.72
-      g.fillStyle = C.amber
-      g.beginPath(); g.arc(-w / 2 - px * 0.2, y - px * 0.4 - lift, px * 0.33, 0, Math.PI * 2); g.fill()
+      if (shown.kind === 'cost') {
+        g.fillStyle = C.amber
+        g.beginPath(); g.arc(-w / 2 - px * 0.2, y - px * 0.4 - lift, px * 0.33, 0, Math.PI * 2); g.fill()
+      }
       g.textBaseline = 'alphabetic'; g.textAlign = 'left'
       g.lineWidth = 3; g.strokeStyle = alpha(C.black, 0.8)
-      g.strokeText(text, -w / 2 + px * 0.42, y - lift)
+      g.strokeText(text, x, y - lift)
       g.fillStyle = C.muted
-      g.fillText(text, -w / 2 + px * 0.42, y - lift)
+      g.fillText(text, x, y - lift)
       g.globalAlpha = 1
       g.textAlign = 'center'
     }
@@ -464,5 +475,5 @@
     }
   }
 
-  OW.goods = { body, overlay, seal, chip, sealsOf, height, base, HUES, FACET }
+  OW.goods = { body, overlay, counter, seal, chip, sealsOf, height, base, HUES, FACET }
 })(globalThis.OpalWorks = globalThis.OpalWorks || {})
