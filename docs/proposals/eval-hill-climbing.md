@@ -25,7 +25,11 @@ Decided with the operator:
 
 Recording issues: #153 (starting commits), #154 (provenance), #155 (diffs),
 #156 (transcripts), #157 (usage per agent, after #152), #158 (outcome labels),
-#159 (reverts).
+#159 (reverts), #163 (`issue.md` as each intake saw it).
+
+Guardrail markers and `lockcheck`: #164. Campaign 1 spec (eval set, replay,
+comparison for intake and the approver): #165. Neither is labeled `factory`
+yet.
 
 ## Verdict
 
