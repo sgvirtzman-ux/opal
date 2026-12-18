@@ -67,8 +67,8 @@ Usage:
   job reject <job>               needs-info, needs-decision, needs-human or handoff → rejected, with
                                  your reason (stdin)
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
-  job sync <job>                 refresh reviews, gate and cost from the job's files
-  job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
+  job sync <job>                 refresh reviews, gate, cost and tokens from the job's files
+  job summary [<job>...]         table of jobs: issue, stage, PR, tokens and cost, time
   job header <job>               the line every agent prompt for the job starts with
   job model <agent>              the model config.json agent_models sets for intake, spec-writer,
                                  builder or approver; prints nothing when it sets none
@@ -620,17 +620,17 @@ def prompt_text(line):
 _unpriced = set()
 
 
-def cost_usd(job):
-    """API-equivalent cost of every subagent whose prompt names this job's folder.
+def usage(job):
+    """API-equivalent cost and token total of every subagent whose prompt names this job's folder.
 
     Claude Code writes each subagent's messages, with model and token usage, to
     <config>/projects/<project>/<session>/subagents/agent-<id>.jsonl. Every
     factory prompt starts with `Job folder: <path>`, which ties a transcript to
-    its job across sessions.
+    its job across sessions. The token total counts every message, priced or not.
     """
     needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
-    total = 0.0
+    total, total_tokens = 0.0, 0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         with path.open(encoding="utf-8") as f:
             first = f.readline()
@@ -647,6 +647,7 @@ def cost_usd(job):
                       + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0))
             if tokens == 0:
                 continue
+            total_tokens += tokens
             if model not in prices:
                 # Don't let a missing price block state changes: warn and leave it out.
                 if model not in _unpriced:
@@ -663,7 +664,17 @@ def cost_usd(job):
                       + write_5m * p["cache_write_5m"]
                       + write_1h * p["cache_write_1h"]
                       + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
-    return round(total, 2)
+    return round(total, 2), total_tokens
+
+
+def short_tokens(n):
+    """A token count for display: exact under 1,000, then one decimal with k, M or B, rounded half up."""
+    if n < 1000:
+        return str(n)
+    for unit, suffix in ((10**3, "k"), (10**6, "M"), (10**9, "B")):
+        tenths = (n + unit // 20) // (unit // 10)
+        if tenths < 10000 or suffix == "B":
+            return f"{tenths // 10}.{tenths % 10}{suffix}"
 
 
 # ---- Sync: fields derived from files ---------------------------------------
@@ -697,7 +708,7 @@ def sync(job):
                 m = re.fullmatch(r"VERDICT:\s*(PASS|CHANGES)", line or "")
                 job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
         queue_events(job, old_gate, old_reviews)
-    job["cost_usd"] = cost_usd(job)
+    job["cost_usd"], job["tokens"] = usage(job)
     return job
 
 
@@ -1610,7 +1621,7 @@ def cmd_create(arg):
         "worktree": None if ws().multi else posix(repo_of({}).worktree(job_id)),
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
         "intake": None, "agents": None, "gate": None, "reviews": {},
-        "cost_usd": 0.0, "started": now(), "ended": None,
+        "cost_usd": 0.0, "tokens": 0, "started": now(), "ended": None,
     }
     if last:
         # The reopen this job is for, so it isn't taken for a newer one later.
@@ -2108,11 +2119,13 @@ def cmd_summary(args):
         sync(j)  # for display only; the orchestrator owns the saved state
         rows.append((j["id"], issue_ref(j)) + ((j.get("repo") or "-",) if multi else ())
                     + (j["stage"], str(j["round"]), f"#{j['pr']}" if j["pr"] else
-                       "files" if deliverables.kind(j) == "files" else "-", f"${j['cost_usd']:.2f}", elapsed(j)))
+                       "files" if deliverables.kind(j) == "files" else "-",
+                       f"{short_tokens(j['tokens'])} tokens / ${j['cost_usd']:.2f}", elapsed(j)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
-    print(f"total ${sum(j['cost_usd'] for j in jobs):.2f} (API-equivalent, factory agents only)")
+    print(f"total {short_tokens(sum(j['tokens'] for j in jobs))} tokens / ${sum(j['cost_usd'] for j in jobs):.2f} "
+          "(API-equivalent, factory agents only)")
 
 
 def main(argv):
