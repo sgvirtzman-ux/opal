@@ -86,6 +86,7 @@ through the scripts. `factory/jobs/` is runtime state.
 <root>/factory/lib/shell.py                    which bash runs the checks (Git Bash on Windows)
 <root>/factory/jobs/<job-id>/job.json          the job's state; the dashboard reads it
 <root>/factory/jobs/<job-id>/issue.md          the issue, quoted as data
+<root>/factory/jobs/<job-id>/issue-<k>.md      the issue as an earlier intake read it, beside its intake-<k>.md
 <root>/factory/jobs/<job-id>/intake.md         intake's decision, scope, risk, surfaces
 <root>/factory/jobs/<job-id>/spec.md
 <root>/factory/jobs/<job-id>/spec-<m>.md       a held spec the user sent back, as they saw it
