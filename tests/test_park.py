@@ -288,11 +288,17 @@ def walk(t):
           and f"job: warning: {a}: " in r.stderr, (r.stdout, r.stderr))
     t.fail(A, False)
 
-    # ---- A reject is a person's call, and takes a parked job.
+    # ---- Closed instead of unlabeled, at a boundary: the same.
+    t.label(A, True); t.close(A)
     worktree = Path(f.state(a)["worktree"])
-    r = q("advance", a, "approve")
-    check(say("parked from review with the review still out: the requested move's checks don't run"),
-          r.returncode == 0 and f.state(a)["parked"]["stage"] == "review" and worktree.exists(), (r.stdout, r.stderr))
+    held = q("create", C)
+    r, s = q("advance", a, "approve"), q("queue", "--startable")
+    check(say("the ticket closed: job advance parks it from review, with the review still out, and frees the slot"),
+          held.returncode != 0 and "concurrency 1 reached" in held.stderr and r.returncode == 0
+          and r.stdout == f"{a}: parked (round 1): ticket closed; resumes from review\n" and worktree.exists()
+          and s.stdout == f"new\t{C}\t-\t-\tThird\n" and q("create", C).returncode == 0, (held.stderr, r.stdout, r.stderr, s.stdout))
+
+    # ---- A reject is a person's call, and takes a parked job.
     r = q("reject", a, stdin="Not needed any more.\n")
     st = f.state(a)
     check(say("job reject takes a parked job: the reason on the ticket, no queue label, the worktree gone, no parked key"),
