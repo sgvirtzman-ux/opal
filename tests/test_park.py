@@ -52,6 +52,7 @@ class GitHub:
     def reopen(self, n): self.edit(lambda st: st["issues"][n].update(state="OPEN", stateReason="REOPENED"))
     def unlist(self, n, on): self.edit(lambda st: st.update(unlisted=[int(n)] if on else []))
     def fail(self, n, on): self.edit(lambda st: st.update(issue_view_fails=[int(n)] if on else []))
+    def garble(self, n, how): self.edit(lambda st: st.update(issue_view_garbled=[int(n)] if how else []))
     def labels(self, n): return self.issue(n)["labels"]
     def said(self, n): return json.dumps(self.issue(n)["comments"])
     def snapshot(self): return json.loads(self.state.read_text(encoding="utf-8"))
@@ -81,7 +82,9 @@ class Jira:
     def close(self, n): self.I[n]["status"] = "Done"
     def reopen(self, n): self.I[n]["status"] = "In Progress"
     def unlist(self, n, on): fj.STATE["unlisted"] = [n] if on else []
-    def fail(self, n, on): fj.STATE["faults"] = [{"method": "GET", "path": f"/rest/api/3/issue/{n}", "always": True}] if on else []
+    def fail(self, n, on, **answer):
+        fj.STATE["faults"] = [{"method": "GET", "path": f"/rest/api/3/issue/{n}", "always": True, **answer}] if on else []
+    def garble(self, n, how): self.fail(n, how, answer=how)
     def labels(self, n): return self.I[n]["labels"]
     def said(self, n): return json.dumps(self.I[n]["comments"])
     def snapshot(self): return json.loads(json.dumps(self.I))
@@ -107,7 +110,9 @@ class Linear:
     def close(self, n): self.I[n]["state"] = "Done"
     def reopen(self, n): self.I[n]["state"] = "In Progress"
     def unlist(self, n, on): fl.STATE["unlisted"] = [n] if on else []
-    def fail(self, n, on): fl.STATE["faults"] = [{"op": "FactoryIssue", "id": n, "always": True}] if on else []
+    def fail(self, n, on, **answer):
+        fl.STATE["faults"] = [{"op": "FactoryIssue", "id": n, "always": True, **answer}] if on else []
+    def garble(self, n, how): self.fail(n, how, answer=how)
     def labels(self, n): return self.I[n]["labels"]
     def said(self, n): return json.dumps(self.I[n]["comments"])
     def snapshot(self): return json.loads(json.dumps(self.I))
@@ -308,6 +313,69 @@ def walk(t):
     return f
 
 
+def broken_answers(t):
+    """An answer cut short, or that isn't JSON, is a ticket that can't be read: the job keeps its slot and moves on."""
+    A, B = t.ids[:2]
+    f = factory(t, name=f"park-broken-{t.name}")
+    q = lambda *a, **k: f.job(*a, ok=False, **k)
+    t.add(A, "First"); t.add(B, "Second")
+    a = to_build(f, A, "a.txt")
+    t.label(A, False)
+    for how, move, stage in (("truncated", "gate", "build"), ("garbled", "review", "gate")):
+        t.garble(A, how)
+        raw = (f.dir(a) / "job.json").read_bytes()
+        p, r = q("queue", "--park"), q("create", B)
+        same = (f.dir(a) / "job.json").read_bytes() == raw
+        if stage == "gate":
+            gate(f, a)
+        m = q("advance", a, move)
+        check(f"{t.name}: a {how} answer about the ticket: queue --park exits 0 with one warning and leaves the job and its slot",
+              p.returncode == 0 and f"resume\t{A}\t{a}\t{stage}\tround 1" in lines(p) and same and "concurrency 1 reached" in r.stderr
+              and p.stderr.startswith(f"job: warning: {a}: ") and len(p.stderr.splitlines()) == 1, (p.stdout, p.stderr, r.stderr))
+        check(f"{t.name}: ... and job advance warns and makes the move", m.returncode == 0 and m.stdout == f"{a}: {move} (round 1)\n"
+              and m.stderr.startswith(f"job: warning: {a}: ") and "Traceback" not in m.stderr, (m.stdout, m.stderr))
+    t.garble(A, None)
+
+
+def rejected_before_the_gate(t):
+    """Pushed, then parked before the first gate, so no PR or pushed_head is on record: a reject still deletes the
+    branch on origin, but only while it holds nothing but this job's own commits."""
+    f = factory(t, concurrency=5, name=f"park-unrecorded-{t.name}")
+    q = lambda *a, **k: f.job(*a, ok=False, **k)
+
+    def parked(n, change=None):
+        t.add(n, f"Ticket {n}")
+        j = to_build(f, n, "a.txt")
+        if change:
+            change(j)
+        t.label(n, False)
+        q("advance", j, "gate")
+        st = f.state(j)
+        assert st["stage"] == "parked" and not st["pr"] and "pushed_head" not in st, st
+        return j, st["branch"]
+
+    def teammate_pushes(j):
+        branch = f.state(j)["branch"]
+        f.git("fetch", "-q", "origin", cwd=f.team); f.git("checkout", "-q", "-B", "theirs", f"origin/{branch}", cwd=f.team)
+        f.git("commit", "-q", "--allow-empty", "-m", "theirs", cwd=f.team); f.git("push", "-q", "origin", f"theirs:{branch}", cwd=f.team)
+
+    j, branch = parked(t.ids[0])
+    on_origin = f.remote_has(branch)
+    r = q("reject", j, stdin="No.\n")
+    check(f"{t.name}: pushed, parked before the first gate, rejected: the branch goes from origin and here, with no warning",
+          on_origin and r.returncode == 0 and f.state(j)["stage"] == "rejected" and not f.remote_has(branch)
+          and not f.git("branch", "--list", branch).strip() and not r.stderr, (r.stdout, r.stderr))
+    j, branch = parked(t.ids[1], teammate_pushes)
+    theirs = f.origin_head(branch)
+    r = q("reject", j, stdin="No.\n")
+    check(f"{t.name}: someone else pushed to it since: the job is rejected, the branch is left where it is, and a warning says so",
+          r.returncode == 0 and f.state(j)["stage"] == "rejected" and f.origin_head(branch) == theirs
+          and f"job: warning: {j}: {branch} on origin was left: it's at {theirs[:7]}" in r.stderr, (r.stdout, r.stderr))
+    j, branch = parked(t.ids[2], lambda j: f.git("push", "-q", "origin", "--delete", f.state(j)["branch"]))
+    r = q("reject", j, stdin="No.\n")
+    check(f"{t.name}: nothing on origin: rejected with no warning", r.returncode == 0 and not r.stderr, (r.stdout, r.stderr))
+
+
 for tracker in (GitHub, Jira, Linear):
     t = tracker()
     f = walk(t)
@@ -316,6 +384,13 @@ for tracker in (GitHub, Jira, Linear):
         check("github: the reject closed the PR, and no label edit was empty", t.snapshot()["prs"]["100"]["state"] == "CLOSED"
               and edits and all(c[-1] for c in edits), edits)
     t.stop()
+    t = tracker()
+    broken_answers(t)
+    t.stop()
+    if t.name != "linear":  # each host mode once: GitHub PRs, and plain git (with Jira)
+        t = tracker()
+        rejected_before_the_gate(t)
+        t.stop()
 
 # ================= Merges win over parking (GitHub) ==================
 print("--- merges, job merge and the escalations, on GitHub")
@@ -484,6 +559,27 @@ j = to_build(f, "PROJ-61", "g1.txt"); q("advance", j, "gate")
 f.team_merge(f.state(j)["branch"], "no-ff"); t.close("PROJ-61")
 r = q("queue", "--park")
 check("git mode: a branch merged by hand and its ticket closed: queue --park ends in merged", f.state(j)["stage"] == "merged", (r.stdout, r.stderr))
+t.stop()
+
+# A reject that fails part way leaves rejection.md behind: only job reject may finish it.
+t = Jira()
+f = factory(t, concurrency=5, name="park-reject-fails")
+t.add("PROJ-61", "The first reject fails")
+j = to_build(f, "PROJ-61", "f1.txt")
+t.label("PROJ-61", False)
+q("advance", j, "gate")
+st, branch = f.state(j), f.state(j)["branch"]
+fj.STATE["faults"] = [{"method": "POST", "path": "/rest/api/3/issue/PROJ-61/comment", "skip": 0}]
+r = q("reject", j, stdin="The first reason.\n")
+check("a reject whose tracker write fails leaves the job parked, with rejection.md written", r.returncode != 0 and f.state(j) == st
+      and (f.dir(j) / "rejection.md").exists(), (r.stdout, r.stderr))
+r1, r2 = q("advance", j, "rejected"), q("advance", j, "merged")
+check("job advance can't finish it, or mark the job merged: it only resumes a parked job", r1.returncode != 0 and "reject it with `job reject`" in r1.stderr
+      and r2.returncode != 0 and "was parked from build" in r2.stderr and f.state(j) == st and Path(st["worktree"]).exists()
+      and f.remote_has(branch) and "The first reason." not in t.said("PROJ-61"), (r1.stderr, r2.stderr))
+r = q("reject", j, stdin="The second reason.\n")
+check("job reject run again does, with its own reason", r.returncode == 0 and f.state(j)["stage"] == "rejected"
+      and "The second reason." in t.said("PROJ-61") and "The first reason." not in t.said("PROJ-61"), (r.stdout, r.stderr))
 t.stop()
 
 t = Jira(subtasks={})
