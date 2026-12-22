@@ -129,6 +129,7 @@ def unlocked_read_cases():
     path.write_text('{"id": "007-x", "v": 0}\n', encoding="utf-8")
     ns = {"json": json, "time": time, "job_dir": lambda i: jobs / i, "log_events": lambda job: None, "_on_disk": {},
           "Refused": Refused}
+    exec(job_function("until_allowed"), ns)
     exec(job_function("save"), ns)
     exec(job_function("read_job"), ns)
     read = lambda: json.loads(path.read_text(encoding="utf-8"))

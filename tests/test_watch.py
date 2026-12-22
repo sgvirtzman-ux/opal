@@ -3,7 +3,8 @@ prints what `--startable` would act on (`merged?` and `closed?` rows for its
 moves and for running jobs whose issue left the queue, then the same `new` and
 replied `resume` rows) and changes nothing: no file under factory/jobs, no
 tracker or code-host write, no job lock. `job watch` runs it in a fresh process
-every poll and exits with its rows, with `WATCH: IDLE`, or after 3 failed polls.
+every poll and exits with its rows, with `WATCH: IDLE`, or after 3 failed polls;
+with `--idle` it runs for `queue_idle_watch_max_seconds`, through failed polls.
 On GitHub (fake `gh`), Jira in git mode (fake Jira) and a workspace of two repos."""
 import json, os, shutil, subprocess, sys, time
 from pathlib import Path
@@ -131,13 +132,14 @@ gq = lambda *a: g.job(*a, ok=False)
 
 # Arguments.
 for bad in (["queue", "--peek", "--startable"], ["queue", "--startable", "--peek"], ["queue", "--peek", "extra"],
-            ["watch", "extra"], ["watch", "--ignore"], ["watch", "--ignore", "a", "b"]):
+            ["watch", "extra"], ["watch", "--ignore"], ["watch", "--ignore", "a", "b"], ["watch", "--idle", "extra"],
+            ["watch", "--idle", "--ignore"], ["watch", "--ignore", "a", "--idle"], ["watch", "--idle", "--idle"]):
     r = gq(*bad)
     check(f"{' '.join(bad)}: refused with bad arguments", r.returncode != 0 and "bad arguments" in r.stderr
           and not r.stdout, (r.returncode, r.stdout, r.stderr[:200]))
 r = g.job("--help")
-check("--help lists `job queue --peek` and `job watch [--ignore <ids>]`",
-      "\n  job queue --peek " in r.stdout and "\n  job watch [--ignore <ids>] " in r.stdout, r.stdout[:1500])
+check("--help lists `job queue --peek` and `job watch [--idle] [--ignore <ids>]`",
+      "\n  job queue --peek " in r.stdout and "\n  job watch [--idle] [--ignore <ids>]\n" in r.stdout, r.stdout[:1500])
 
 ja = to_build(g, "51", "First job", "a.txt")
 g.job("advance", ja, "gate")
@@ -194,6 +196,53 @@ for key, value in (("queue_poll_seconds", 10), ("queue_poll_seconds", "60"), ("q
           r.returncode != 0 and f"config.json {key} must be" in r.stderr and f"not {json.dumps(value)}" in r.stderr
           and not r.stdout and took < 5, (r.returncode, r.stdout, r.stderr, took))
     set_config(g.repo, **{key: None})
+
+# --idle: its own time limit, and failed polls don't end it.
+IDLE_MAX = "queue_idle_watch_max_seconds"
+set_config(g.repo, queue_watch_max_seconds=1, **{IDLE_MAX: 3})
+r, took = watch(g.repo, g.env, "--idle", "--ignore", "52")
+check("watch --idle: WATCH: IDLE after queue_idle_watch_max_seconds, not queue_watch_max_seconds",
+      r.returncode == 0 and r.stdout == "WATCH: IDLE\n" and 3 <= took <= 6, (r.returncode, r.stdout, r.stderr, took))
+set_config(g.repo, queue_watch_max_seconds=None, concurrency=3, **{IDLE_MAX: 30})  # a slot besides the ignored 52's
+w = start_watch(g.repo, g.env, "--idle", "--ignore", "52")
+time.sleep(1.5)
+running_before = w.poll() is None
+gh_issue("58", "Labeled while idle")
+out, err = w.communicate(timeout=30)
+check("watch --idle: exits 0 with the `new` row for a ticket labeled while it runs",
+      running_before and w.returncode == 0 and out == "new\t58\t-\t-\tLabeled while idle\n", (running_before, w.returncode, out, err))
+gh_edit(lambda st: st.update(pr_view_fails=[pr_a]))
+reads = lambda: sum(c[:2] == ["pr", "view"] for c in gh_calls())  # the call that fails
+before = reads()
+w = start_watch(g.repo, g.env, "--idle", "--ignore", "52")
+t = time.monotonic()
+while reads() - before < 5 and time.monotonic() - t < 20:
+    time.sleep(0.1)
+running_before = w.poll() is None and reads() - before >= 5
+gh_edit(lambda st: st.pop("pr_view_fails"))
+out, err = w.communicate(timeout=30)
+check("watch --idle: still running after more than three failed polls, prints three `poll failed` lines, and the new "
+      "ticket's row once polls work", running_before and w.returncode == 0 and err.count("poll failed") == 3
+      and out == "new\t58\t-\t-\tLabeled while idle\n", (running_before, w.returncode, out, err))
+gh_edit(lambda st: st.update(pr_view_fails=[pr_a]))
+set_config(g.repo, **{IDLE_MAX: 6})
+r, took = watch(g.repo, g.env, "--idle")
+check("watch --idle: every poll failed: exit 1 with the error at the deadline, not before",
+      r.returncode == 1 and r.stdout == "" and "polls failed" in r.stderr.splitlines()[-1]
+      and "fake gh: timed out" in r.stderr.splitlines()[-1] and 6 <= took <= 12, (r.returncode, r.stdout, r.stderr, took))
+gh_edit(lambda st: (st.pop("pr_view_fails"), st["issues"].pop("58")))
+set_config(g.repo, concurrency=2)
+for value in (0, 7000, "60", True):
+    set_config(g.repo, **{IDLE_MAX: value})
+    r, took = watch(g.repo, g.env, "--idle", poll=None, timeout=30)
+    check(f"watch --idle: config.json {IDLE_MAX} {json.dumps(value)} is refused at once",
+          r.returncode != 0 and f"config.json {IDLE_MAX} must be" in r.stderr and f"not {json.dumps(value)}" in r.stderr
+          and not r.stdout and took < 5, (r.returncode, r.stdout, r.stderr, took))
+set_config(g.repo, **{IDLE_MAX: 6600})
+r, took = watch(g.repo, g.env, "--idle")
+check(f"watch --idle: {IDLE_MAX} 6600 is accepted", r.returncode == 0 and r.stdout == "new\t52\t-\t-\tLate ticket\n",
+      (r.returncode, r.stdout, r.stderr))
+set_config(g.repo, **{IDLE_MAX: None})
 
 # `job advance` and `job sync` never wait on a running watcher.
 jb = g.job("create", "52").stdout.strip()

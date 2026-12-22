@@ -293,6 +293,14 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
 - `queue_watch_max_seconds` (optional, default 3000, at most 6600): how long
   one watcher runs before it exits with `WATCH: IDLE` and the orchestrator
   starts another. It stays under the 2-hour cap on background commands.
+- `idle_watch_enabled` (optional, default `false`): `true` makes a plain
+  `/factory run` keep watching for new tickets after the queue drains, as
+  `/factory run --watch` does for one run. Leave it off when `/factory run`
+  runs on a schedule (`/loop`, cron, CI): with it on, the first run never ends.
+- `queue_idle_watch_max_seconds` (optional, default 6600, at most 6600): how
+  long one watcher runs while a watching run has nothing to do. It polls every
+  `queue_poll_seconds`, like the other. Neither this nor `idle_watch_enabled`
+  needs to be in `config.json`.
 - `ports`: move `base` if the project already uses ports 5100–5199.
 - `dashboard_port`: move it from 8000 if something on this machine already
   uses that port.
@@ -888,7 +896,10 @@ file first; steps 1 and 2 say which file is which.
 **Before changing anything.** Stop and tell the user if a `/factory run`
 session is running, or if `factory/bin/job summary` shows a job mid-stage
 (`intake`, `spec`, `build`, `gate`, `review`, `approve` or `merging`): an
-update mid-job can change the rules a running job follows. Jobs that wait on a
+update mid-job can change the rules a running job follows. Stop too if
+`factory/bin/job lease` shows a lease held by another session: `LEASE: HELD`
+with no `(this session)` on its `holder` line. (An install from before the
+lease answers `bad arguments`: go on.) Jobs that wait on a
 person (`needs-info`, `needs-decision`, `needs-human`, `handoff`, `parked`) are fine. The working tree must
 be clean. Stay on the current branch, and never touch `factory/jobs/` or
 `.worktrees/`. The update check at the start of a `/factory run`, before any
