@@ -488,7 +488,7 @@ def queue_ticket(job):
     """The ticket the job was queued by, or None, with a warning, when it can't be read."""
     try:
         return tracker().fetch(job["issue"])
-    except (trackers.TrackerError, OSError) as e:  # OSError: a connection dropped or timed out mid-answer
+    except trackers.TrackerError as e:
         print(f"job: warning: {job['id']}: couldn't check that {issue_ref(job)} is still in the queue: "
               + " ".join(str(e).split()), file=sys.stderr)
         return None
@@ -1254,8 +1254,6 @@ def require_legal(job, stage, reviewer_failed=False):
     old = job["stage"]
     require(not reviewer_failed or (old, stage) == ("review", "needs-human"),
             f"--reviewer-failed is only for review → needs-human, not {old} → {stage}")
-    require(old != "parked" or stage in {job["parked"]["stage"], "rejected", "merged"},
-            f"{job['id']} was parked from {(job.get('parked') or {}).get('stage')}, and resumes only there, not in {stage}")
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
 
@@ -1304,8 +1302,9 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
             tracker().remove_labels(job["issue"], [LABELS["queue"]])
         else:
             tracker().remove_labels(job["issue"], [LABELS["queue"], *waiting_labels(old, job)])
-        if host(job):
-            host(job).discard(job)
+        left = host(job).discard(job) if host(job) else None
+        if left:
+            print(f"job: warning: {job['id']}: {left}. Delete it by hand if nobody needs it.", file=sys.stderr)
         tracker_step(job, f"the {tracker().subtask_noun} wasn't closed" if job.get("ticket") else
                      "the issue wasn't moved back to its ready status", tracker().on_rejected)
         if job.get("reopened"):
@@ -2045,8 +2044,14 @@ def cmd_watch(ignore):
 
 def cmd_advance(job, stage, reviewer_failed=False):
     require(stage != "parked", f"{job['id']}: only the factory's own check of the ticket parks a job")
+    if job["stage"] == "parked":
+        # Not merged or rejected either: the queue, `job merged` and `job reject` make those moves, and a
+        # rejection.md left by a reject that failed part way must not let this one finish it.
+        want = job["parked"]["stage"]
+        require(stage == want, f"{job['id']} was parked from {want}: `job advance` resumes it only there, not in {stage}"
+                + ("; reject it with `job reject`" if stage == "rejected" else ""))
     require_legal(job, stage, reviewer_failed)
-    if job["stage"] == "parked" and stage in PARKS:  # only the stage changes: nothing is synced from its files
+    if job["stage"] == "parked":  # only the stage changes: nothing is synced from its files
         save(advance(job, stage))
     elif stage != "merged" and park_at_boundary(job):
         return
