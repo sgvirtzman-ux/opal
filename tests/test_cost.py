@@ -9,8 +9,11 @@ shortened count matches the display rule. A transcript's prompt is its first use
 line: attachment lines before it are skipped, a malformed line after it (a cut-off
 last line too) is skipped and the rest counted, and a transcript with no prompt
 or a bad first line counts toward no job while `sync`, `route` and `summary` still
-work."""
-import importlib.machinery, importlib.util, json, os, re, sys
+work. A malformed usage row or a line that isn't UTF-8 is skipped and the rest
+counted; a transcript whose prompt isn't UTF-8 or text, or that can't be opened,
+counts toward no job; each such transcript gets one warning per command. When the
+estimate itself fails, the command goes on and the job keeps its figures."""
+import importlib.machinery, importlib.util, json, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
 from pipeline import Factory
@@ -26,13 +29,15 @@ state, log = ghdir / "gh_state.json", ghdir / "gh_log.jsonl"
 state.write_text(json.dumps({"issues": {n: {"title": t, "body": "b", "author": "alice", "labels": ["factory"],
                                             "state": "OPEN", "comments": []}
                                         for n, t in {"1": "Counted job", "2": "Other job",
-                                                     "3": "Attachment job"}.items()}}))
+                                                     "3": "Attachment job", "4": "Malformed job",
+                                                     "5": "Failed estimate job"}.items()}}))
 log.write_text("")
 
 
 def patch(cfg):
     cfg["tracker"] = {"type": "github"}; cfg["codehost"] = {"type": "git"}
     cfg["prices_usd_per_mtok"] = PRICES
+    cfg["concurrency"] = 5  # one slot for each issue above
 
 
 f = Factory("cost", patch, {"PATH": f"{FAKE_BIN}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_STATE": str(state),
@@ -191,5 +196,202 @@ check("(j) ...lists each job's tokens and cost",
       and "8.0k tokens / $0.12" in row(r.stdout, c), r.stdout)
 check("(j) ...and the last line sums all three",
       lines[-1:] == ["total 93.5k tokens / $0.83 (API-equivalent, factory agents only)"], lines[-1:])
+
+# ================= (k) malformed usage rows ==================
+print("--- malformed usage rows")
+
+
+def agent_path(session, agent):
+    return PROJECT / session / "subagents" / f"agent-{agent}.jsonl"
+
+
+def plant_bytes(session, agent, data):
+    path = agent_path(session, agent)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def jsonl(*lines):
+    return b"".join(json.dumps(l, ensure_ascii=False).encode("utf-8") + b"\n" for l in lines)
+
+
+def warned(r):
+    """The paths of the transcripts a command warned about, one per warning."""
+    return re.findall(r"^job: warning: transcript (.+?\.jsonl): .*left out of cost_usd and tokens$", r.stderr, re.M)
+
+
+def figures(jid):
+    return f.state(jid)["tokens"], f.state(jid)["cost_usd"]
+
+
+def malformed(**message):
+    """An assistant row that would add 50,000 tokens, but for the fields given (None drops the field)."""
+    msg = {"id": "msg-bad", "model": "model-a", "usage": {"output_tokens": 50000}, **message}
+    return {"type": "assistant", "message": {k: v for k, v in msg.items() if v is not None}}
+
+
+d = f.job("create", "4").stdout.strip()
+VARIANTS = {
+    "no id": malformed(id=None), "no model": malformed(model=None),
+    "usage a string": malformed(usage="lots"), "usage a list": malformed(usage=[50000]),
+    "a null count": malformed(usage={"input_tokens": None, "output_tokens": 50000}),
+    "a string count": malformed(usage={"input_tokens": "7", "output_tokens": 50000}),
+    "a boolean count": malformed(usage={"input_tokens": True, "output_tokens": 50000}),
+    "a float count": malformed(usage={"cache_read_input_tokens": 1.5, "output_tokens": 50000}),
+    "a null 1h count": malformed(usage={"output_tokens": 50000,
+                                        "cache_creation": {"ephemeral_1h_input_tokens": None}}),
+    "cache_creation a string": malformed(usage={"output_tokens": 50000, "cache_creation": "x"}),
+    "cache_creation a list": malformed(usage={"output_tokens": 50000, "cache_creation": [1]}),
+}
+# Each variant's transcript adds two valid rows, model-a 1,000 out each = 2,000 tokens, $0.03, around the bad one.
+bad = []
+for n, (name, bad_row) in enumerate(VARIANTS.items(), 1):
+    plant("session-5", f"k{n}", [prompt(d), reply(f"msg-k{n}-1", 1000), bad_row, reply(f"msg-k{n}-2", 1000)])
+    bad.append(agent_path("session-5", f"k{n}").as_posix())
+    r = f.job("sync", d, ok=False)
+    check(f"(k) {name}: job sync exits 0, counts exactly the valid rows and warns once per transcript",
+          r.returncode == 0 and figures(d) == (2000 * n, round(0.03 * n, 2)) and sorted(warned(r)) == sorted(bad),
+          (figures(d), r.stderr))
+
+# Eleven transcripts so far: 22,000 tokens, $0.33. A valid 2,000 out, then a malformed row with its id: +2,000, +$0.03.
+plant("session-5", "repeat", [prompt(d), reply("msg-bad", 2000), VARIANTS["a null count"]])
+bad.append(agent_path("session-5", "repeat").as_posix())
+r = f.job("sync", d, ok=False)
+check("(k) a malformed repeat of a message doesn't replace the valid row",
+      r.returncode == 0 and figures(d) == (24000, 0.36) and sorted(warned(r)) == sorted(bad), (figures(d), r.stderr))
+
+# An assistant row with no usage, or an empty or null one, is no warning; nor is a null cache_creation.
+plant("session-5", "quiet", [prompt(d), {"type": "assistant", "message": {}},
+                             {"type": "assistant", "message": {"usage": {}}},
+                             {"type": "assistant", "message": {"usage": None}},
+                             {"type": "assistant", "message": {"id": "msg-q", "model": "model-a", "usage": {
+                                 "output_tokens": 2000, "cache_creation": None}}}])
+r = f.job("sync", d, ok=False)
+check("(k) rows with no usage are skipped silently and a null cache_creation counts: 26,000 tokens, $0.39",
+      r.returncode == 0 and figures(d) == (26000, 0.39) and sorted(warned(r)) == sorted(bad), (figures(d), r.stderr))
+
+# ================= (l) lines that aren't UTF-8 ==================
+print("--- lines that aren't UTF-8")
+# Two rows of 2,000 out, the second cut off inside its two-byte character: only the first counts, 28,000 tokens, $0.42.
+last = reply("msg-l2", 2000)
+last["message"]["content"] = "caf\u00e9"
+whole = jsonl(prompt(d), reply("msg-l1", 2000), last)
+cut = whole[:whole.index("\u00e9".encode("utf-8")) + 1]
+cut_path = agent_path("session-6", "cut").as_posix()
+plant_bytes("session-6", "cut", cut)
+r = f.job("sync", d, ok=False)
+check("(l) a transcript cut mid-character: job sync exits 0, counts the rows before the cut and warns",
+      r.returncode == 0 and figures(d) == (28000, 0.42) and warned(r).count(cut_path) == 1, (figures(d), r.stderr))
+plant_bytes("session-6", "cut", whole)
+r = f.job("sync", d, ok=False)
+check("(l) ...and once the row is complete the next sync counts it, with no warning: 30,000 tokens, $0.45",
+      r.returncode == 0 and figures(d) == (30000, 0.45) and cut_path not in warned(r), (figures(d), r.stderr))
+plant_bytes("session-6", "cut", cut)  # back to 28,000, $0.42, for the checks below
+# An invalid byte between two rows of 1,000 out: both count, so d is at 30,000 tokens, $0.45.
+plant_bytes("session-6", "mid", jsonl(prompt(d), reply("msg-l3", 1000)) + b'{"type": "x\xff"}\n'
+            + jsonl(reply("msg-l4", 1000)))
+bad += [cut_path, agent_path("session-6", "mid").as_posix()]
+r = f.job("sync", d, ok=False)
+check("(l) an invalid byte in a line between two valid rows: both count",
+      r.returncode == 0 and figures(d) == (30000, 0.45) and sorted(warned(r)) == sorted(bad), (figures(d), r.stderr))
+
+# ================= (m) prompts and transcripts that can't be read ==================
+print("--- unreadable prompts and transcripts")
+jobs = (a, b, c, d)
+f.job("sync", a); f.job("sync", b); f.job("sync", c)
+before = {j: figures(j) for j in jobs}
+
+
+def unreadable(name, path):
+    """Every job still syncs to the figures it had, with one warning naming path."""
+    synced = {j: f.job("sync", j, ok=False) for j in jobs}
+    check(f"(m) {name}: job sync exits 0 for every job, with its figures unchanged and the warning",
+          all(r.returncode == 0 and warned(r).count(path.as_posix()) == 1 for r in synced.values())
+          and {j: figures(j) for j in jobs} == before, ({j: r.stderr for j, r in synced.items()}, before))
+    bad.append(path.as_posix())
+
+
+half = prompt(a)
+half["message"]["content"] += " caf\u00e9"
+half = jsonl(half)
+plant_bytes("session-7", "half", half[:half.index("\u00e9".encode("utf-8")) + 1])
+unreadable("a prompt line cut mid-character", agent_path("session-7", "half"))
+null_text = prompt(a)
+null_text["message"]["content"] = [{"type": "text", "text": null_text["message"]["content"]},
+                                   {"type": "text", "text": None}]
+plant("session-7", "null", [null_text, reply("msg-m1", 50000)])
+unreadable("a prompt with a block whose text is null", agent_path("session-7", "null"))
+agent_path("session-7", "gone").symlink_to(f.work / "no-such-transcript.jsonl")
+unreadable("a transcript gone since the listing", agent_path("session-7", "gone"))
+
+# ================= (n) job summary with all of them ==================
+# 93,500 + 30,000 = 123,500 tokens, $0.83 + $0.45 = $1.28.
+r = f.job("summary", ok=False)
+check("(n) job summary exits 0 and shows every job's figures",
+      r.returncode == 0 and "83.5k tokens / $0.65" in row(r.stdout, a) and "2.0k tokens / $0.06" in row(r.stdout, b)
+      and "8.0k tokens / $0.12" in row(r.stdout, c) and "30.0k tokens / $0.45" in row(r.stdout, d)
+      and r.stdout.strip().splitlines()[-1] == "total 123.5k tokens / $1.28 (API-equivalent, factory agents only)",
+      r.stdout + r.stderr)
+check("(n) ...with exactly one warning for each affected transcript",
+      sorted(warned(r)) == sorted(bad) and r.stderr.count("job: warning: transcript") == len(bad), r.stderr)
+
+# ================= (o) a failed estimate ==================
+print("--- an estimate that fails")
+# Runs factory/bin/job with a usage() that works for the first <good> calls and raises after them.
+WRAPPER = """
+import importlib.machinery, importlib.util, sys
+path, good, args = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+loader = importlib.machinery.SourceFileLoader("factory_job", path)
+job = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(job)
+real, calls = job.usage, []
+def usage(j):
+    calls.append(j)
+    if len(calls) > good:
+        raise RuntimeError("no\\nestimate")
+    return real(j)
+job.usage = usage
+job.main(args)
+"""
+
+
+def failing(good, *args):
+    return subprocess.run([sys.executable, "-c", WRAPPER, str(f.repo / "factory/bin/job"), str(good), *args],
+                          capture_output=True, text=True, env=f.env)
+
+
+def failure_warnings(r, jid):
+    return [l for l in r.stderr.splitlines() if l.startswith(f"job: warning: {jid}: ") and "RuntimeError: no estimate" in l]
+
+
+e = f.job("create", "5").stdout.strip()
+plant("session-8", "e1", [prompt(e), reply("msg-e1", 4000)])  # 4,000 tokens, $0.06
+(f.dir(e) / "intake.md").write_text("DECISION: ACCEPT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- ok\n\n"
+                                    "## Scope\nDo it.\n")
+f.bin("route", e)
+f.job("sync", e)
+log.write_text("")
+r = failing(1, "advance", e, "spec")
+check("(o) advance exits 0 when the estimate of its second sync fails, and the move is saved",
+      r.returncode == 0 and f.state(e)["stage"] == "spec", r.stdout + r.stderr)
+check("(o) ...the job keeps its cost_usd and tokens", figures(e) == (4000, 0.06), figures(e))
+check("(o) ...one line on stderr names the job and the error", len(failure_warnings(r, e)) == 1, r.stderr)
+comments = [l for l in log.read_text().splitlines() if '"comment"' in l]
+check("(o) ...and the intake comment is posted once", len(comments) == 1, log.read_text())
+r = f.job("sync", e, ok=False)
+check("(o) a plain job sync afterwards exits 0 with the right figures",
+      r.returncode == 0 and figures(e) == (4000, 0.06) and not failure_warnings(r, e), (figures(e), r.stderr))
+
+old = f.state(b)
+del old["tokens"]  # as in a job.json from before the count was recorded
+(f.dir(b) / "job.json").write_text(json.dumps(old, indent=2))
+r = failing(0, "summary", e, b)
+check("(o) job summary exits 0 when every estimate fails, and shows a job's saved figures",
+      r.returncode == 0 and "4.0k tokens / $0.06" in row(r.stdout, e) and len(failure_warnings(r, e)) == 1,
+      r.stdout + r.stderr)
+check("(o) ...a job with no tokens shows its cost alone and adds 0 to the total",
+      "$0.06" in row(r.stdout, b) and "tokens" not in row(r.stdout, b)
+      and r.stdout.strip().splitlines()[-1:] == ["total 4.0k tokens / $0.12 (API-equivalent, factory agents only)"],
+      r.stdout)
 
 check.finish()
