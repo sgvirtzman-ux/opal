@@ -196,6 +196,8 @@ lines, and nothing when there is nothing to do:
   each one in one line. When it moved to `merged` or `delivered`, stop any
   agents still running for that job.
 - `new`: run `factory/bin/job create <n>` and start the job at **intake**.
+  Whenever `job create` fails, here or anywhere else, no job started: tell the
+  user in one line which ticket it was and the error it printed.
 - `resume`: a `needs-info` job whose author replied, or a `parked` job whose
   ticket is back in the queue; start it as **Resuming** says, unless you're
   already running it.
@@ -250,9 +252,12 @@ failed polls. It is for watch mode with nothing running (step 4 of
   parks at its next stage boundary; leave its agent running. Add to the run's
   ignore list the issue of every watcher row that `--startable` printed no
   `moved`, `new` or `resume` line for, and of every `new` line whose
-  `job create` failed. Then start a new busy watcher when any agent, gate or
-  merge is running, or go back to step 4's idle watcher when none is, and end
-  your turn.
+  `job create` failed. Tell the user about each failed `job create` before you
+  end your turn, even when the wake started no job: the ticket, the error, and
+  that the watcher now ignores the ticket (in watch mode, until the next
+  `WATCH: IDLE` with nothing running). Then start a new busy watcher when any
+  agent, gate or merge is running, or go back to step 4's idle watcher when
+  none is, and end your turn.
 - **Exit 0 with `WATCH: IDLE`**: nothing turned up in its time. With work
   running, start a busy watcher with the same ignore list. With nothing
   running (watch mode), start the next idle watcher with an empty ignore list,
@@ -560,8 +565,9 @@ read, the per-transition `--startable` reads included, and not after an update.
       end your turn. Don't release the lease.
 
    When it exits, act as **Watching the queue** says and carry on with the run;
-   the next drain comes back to this step and prints its own summary. A wake that starts no job prints no
-   summary: go straight back to an idle watcher.
+   the next drain comes back to this step and prints its own summary. A wake
+   that starts no job prints no summary: report any failed `job create`, then go
+   straight back to an idle watcher.
 
 **Pausing.** In watch mode with nothing running, any message from the user
 other than `/factory stop` pauses watching: stop the idle watcher by its task
@@ -578,6 +584,8 @@ id, do what they asked, then ask whether to keep watching.
   lease and ask again; a yes then works as in the first case.
 - **The message is a new `/factory run`, with or without `--watch`**: start
   that run. Its own flag, or the setting, decides the mode. Don't ask.
+  `/factory run <n>` isn't this case: it is a request like any other, so ask,
+  once its job has started, and the answer decides whether watching goes on.
 
 A message while jobs are running doesn't pause anything: handle it and carry on.
 
@@ -639,7 +647,17 @@ If it shows a job for the issue, resume that job (a `skip` line in stage
 by its task id if one is running, print the summary line for that job, and run
 `factory/bin/job lease release`. No watcher and no lease may be left after a run
 ends, including when you stop a run early, as for the `parked` line above.
-(An issue that joined a run ends with that run instead.)
+
+Two cases don't finish that way, and end with step 4 of **/factory run**
+instead:
+
+- **The issue joined a run**: it ends with that run.
+- **It came while this session was watching with nothing running**: **Pausing**
+  applies. Ask whether to keep watching only after the last
+  `lease take --no-watch` above, so that it can't undo a yes. At the drain,
+  step 4 goes by the answer: on yes it prints the summary, keeps the lease and
+  starts the idle watcher; on no it ends the run; with no answer yet it does
+  what **Pausing** says. If no job started, **Pausing** says what to do too.
 
 ## /factory stop
 
@@ -659,6 +677,15 @@ flag or the setting. Run `factory/bin/job lease` first:
   there. If it is `LEASE: STALE`, that run is probably dead: say that the next
   `/factory run` takes it over.
 - **Nobody holds it** (`LEASE: FREE`): say there's nothing to stop.
+- **`job lease` fails** (`lease.json` can't be read, say): stop anyway. Do 1 and
+  2 above for everything this session has running, finding the watcher and the
+  rest among this session's own background tasks, since the lease can't name
+  them. Skip 3, and never delete `lease.json` yourself: another session may
+  hold it. Tell the user what you stopped and the error, which says when they
+  can delete the file; until then no run can start.
+
+If a step of the stop fails, a `lease release` or a `summary` included, tell the
+user the error and do the remaining steps.
 
 ## /factory <anything>
 
