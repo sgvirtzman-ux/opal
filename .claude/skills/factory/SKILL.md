@@ -186,8 +186,9 @@ user in one line that the job is parked and why, take its issue off the run's
 ignore list, and run `--startable` as after any transition: the slot it held
 is free. A parked job keeps its branch, worktree, PR and files, and is
 finished for this run unless it later shows as `resume`. A ticket that can't
-be read never parks a job: the move goes ahead with a warning, which you pass
-on to the user.
+be read never parks a job: the move goes ahead with a `job: warning:` line on
+stderr. Pass that line on to the user whichever command printed it: a move, any
+queue read, or the watcher, on a `WATCH: IDLE` exit too.
 
 **Watching the queue.** The `--startable` reads run only at transitions, and
 a step can take most of an hour. So whenever at least one agent is running and
@@ -208,11 +209,10 @@ there is something to do.
   `delivered`, run `job create` for `new` lines and start them at **intake**,
   and start `resume` lines. For a `closed?` row about a running job (its
   ticket was closed or lost the label), tell the user in one line that the job
-  parks at its next stage boundary; leave its agent running. Add to the run's ignore list the issue of every watcher row that
-  `--startable` printed no `moved`, `new` or `resume` line for, and of every
-  `new` line whose `job create` failed. Then start a new watcher and end your
-  turn. Pass any `job: warning:` line on its stderr on to the user: it couldn't
-  read a job's ticket.
+  parks at its next stage boundary; leave its agent running. Add to the run's
+  ignore list the issue of every watcher row that `--startable` printed no
+  `moved`, `new` or `resume` line for, and of every `new` line whose
+  `job create` failed. Then start a new watcher and end your turn.
 - **Exit 0 with `WATCH: IDLE`**: nothing turned up in
   `queue_watch_max_seconds`. Start a new watcher and end your turn with no
   status line, or a very short one.
@@ -560,7 +560,8 @@ new feature, ask.
   that they build on a change that's moving again: pass that on, since
   whether to pause their jobs is the user's call. Go to **build** with
   `The user gave feedback: read feedback-<k>.md and address it, push, and update build.md for round <N>.`
-  and continue like any job.
+  and continue like any job. A `parked` job takes no feedback: tell the user it
+  has to resume first, and what brings its ticket back.
 - **Approving a held spec** (a `needs-decision` job): when the user approves
   it in their own words ("approve the spec for 12", "go ahead with 12 as
   written"), run:

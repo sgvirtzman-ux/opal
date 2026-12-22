@@ -163,7 +163,9 @@ again is a deliberate second try, and the new job's notes send intake to the
 rejected job's reasons and findings. Labeling it again without a new reopen
 doesn't restart it, including when the rejection itself moved the ticket back
 to `reopened_status`: the job records that move (`put_back`) so it isn't
-mistaken for QA's. Before a job is finished, a reopen is feedback on the same
+mistaken for QA's. A parked job that resumes after its ticket was reopened
+records that reopen there too, since it's what brought the job back, not new
+work. Before a job is finished, a reopen is feedback on the same
 job instead (`job feedback --from-issue`): its branch is still open. The
 one muddy case is git mode's squash merge, which git can't see: a handed-off
 job's ticket can be merged, tested and reopened while the factory still
@@ -350,8 +352,8 @@ ready for you: merge it to approve. In git mode every finished job is a branch
 for your team's PR. Either way, tell the factory what to change with
 `/factory <anything>`: your words go to the builder as `feedback-<k>.md` and
 the job runs another round. To drop a job that waits on you or on its author,
-or that is parked, tell the factory to reject it: the reason goes on the issue, its PR closes or
-its branch is deleted, and the job moves to Done.
+or that is parked, tell the factory to reject it: the reason goes on the
+issue, its PR closes or its branch is deleted, and the job moves to Done.
 
 **A product decision can stop a job before it's built, if you ask for that.**
 The approver escalates a change that rests on a product or business decision,
