@@ -112,7 +112,9 @@ One Claude Code session orchestrates every job, `concurrency` at a time
 ```
 /factory              same as /factory run
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
+/factory run --watch  the same, then keep watching for new tickets until you stop it
 /factory run <n>      one issue now
+/factory stop         stop the run, and its watching, at once
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
 ```
 
@@ -124,6 +126,19 @@ Close a ticket or take its `factory` label off while its job runs, and the job
 is parked before its next step: it keeps its branch, PR and files but frees its
 slot. Reopen or relabel the ticket and `/factory run` picks the job up where it
 stopped.
+
+`/factory run` ends when the queue is empty. With `--watch`, or
+`idle_watch_enabled: true` in `factory/config.json`, it prints that batch's
+summary and keeps watching instead: a ticket you label later starts by itself.
+The watcher is a script, so waiting costs next to no tokens, but the session
+and the machine have to stay up. `/factory stop` ends it. Jobs stopped mid-step
+keep their stage and resume at the next `/factory run`.
+
+One session runs the factory at a time. It holds a lease
+(`factory/jobs/lease.json`), and a second session's `/factory run`, feedback or
+spec approval is refused with the name of the session that has it. If a session
+dies, its lease goes stale 20 minutes after its last sign of life and the next
+`/factory run` takes over.
 
 With `spec_hold` on in `factory/config.json` (it is off by default), a spec
 that lists product or business decisions stops before anything is built: the

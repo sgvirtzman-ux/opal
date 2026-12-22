@@ -56,8 +56,12 @@ The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
 ## Decisions
 
 **Issues are the queue; you trigger the run.** `/factory run` drains every open
-`factory` issue. Nothing runs in GitHub Actions or on a schedule: the factory
-runs on your machine, on your Claude plan, when you start it. An issue can't
+`factory` issue. Nothing runs in GitHub Actions, and nothing runs on a schedule
+unless you set one up: the factory runs on your machine, on your Claude plan,
+when you start it. `/factory run --watch` keeps the run you started going after
+the queue drains, with a script polling for new tickets, until you stop it. The
+lighter alternative is a plain `/factory run` from `/loop`, cron or CI, which
+drains the queue and exits. An issue can't
 start a Claude Code session by itself, and keeping it local means your
 worktrees, dev servers and dashboard are right there.
 
@@ -246,6 +250,16 @@ are no per-job orchestrators to coordinate. Its context stays small because
 agents reply with one line and the scripts print one line; the detail lives in
 files the next agent reads. Claude Code allows 20 concurrent subagents per
 session by default, which covers three jobs with six reviewers each.
+
+A lease, `factory/jobs/lease.json`, keeps it to one: `/factory run` takes it,
+and a second session is refused while it is fresh. The holder is the Claude
+Code session id. There is no process to check for life, because the
+orchestrator has none that lasts as long as the run: it exists only in turns,
+between which background agents and a watcher work. So the lease has a
+heartbeat, refreshed by the session's own `job` commands and by `job watch`,
+and another session may take it over 20 minutes after the last one. The
+commands that start or move jobs check it too, so a session that lost its lease
+while a laptop slept can't move jobs its successor is running.
 
 **Fable at the door, once.** Intake is the only Fable call per job. It decides
 whether the issue is worth building, rewrites the scope when the issue is too
