@@ -44,7 +44,8 @@ ROOT = FACTORY.parent
 RECORD = FACTORY / "reference.json"
 TIMEOUT = 10
 # Stages an update may run beside: finished, or waiting on a person (factory/bin/job's TERMINAL and WAITING).
-SETTLED = {"merged", "rejected", "delivered", "needs-info", "needs-decision", "needs-human", "handoff"}
+SETTLED = {"merged", "rejected", "delivered", "needs-info", "needs-decision", "needs-human", "handoff",
+           "parked"}
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 COMMIT = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 BY_HAND = ("this install has no factory/reference.json, so it predates update checks; "
