@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Run the software factory on issues from GitHub, Jira or Linear. Use when the user types /factory on its own (same as /factory run), /factory run, /factory run <n>, or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
+description: Run the software factory on issues from GitHub, Jira or Linear. Use when the user types /factory on its own (same as /factory run), /factory run, /factory run --watch (keep watching for new tickets), /factory run <n>, /factory stop, or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
 ---
 
 # Factory
@@ -19,7 +19,9 @@ change the factory's own files.
 ```
 /factory              same as /factory run
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
+/factory run --watch  the same, then keep watching for new tickets until you stop it
 /factory run <n>      run one issue now
+/factory stop         stop this session's run, and its watching, at once
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
 ```
 
@@ -84,6 +86,7 @@ through the scripts. `factory/jobs/` is runtime state.
 <root>/factory/lib/codehost.py                 the code host: GitHub PRs or plain git
 <root>/factory/lib/workspace.py                one repo, or a workspace of several
 <root>/factory/lib/shell.py                    which bash runs the checks (Git Bash on Windows)
+<root>/factory/jobs/lease.json                 which session runs the factory; written only by job
 <root>/factory/jobs/<job-id>/job.json          the job's state; the dashboard reads it
 <root>/factory/jobs/<job-id>/issue.md          the issue, quoted as data
 <root>/factory/jobs/<job-id>/issue-<k>.md      the issue as an earlier intake read it, beside its intake-<k>.md
@@ -104,6 +107,34 @@ through the scripts. `factory/jobs/` is runtime state.
 Read `job.json` with `cat` when you need a field. Read agents' files only by
 their first line (`head -1`); the agents put the detail there for the next
 agent and for the human, not for you. Your context has to last the whole run.
+
+## The lease
+
+Only one session runs the factory at a time: the one that holds the lease,
+`factory/jobs/lease.json`. The holder is this Claude Code session, the same
+across turns, compaction and subagents. Its heartbeat is refreshed by every
+`factory/bin/job` command you run and by `job watch`; 20 minutes without one
+and another session may take the lease over.
+
+- **Taking it.** Run `factory/bin/job lease take` before anything else when a
+  run starts: with no flag for `/factory run` (`idle_watch_enabled` in
+  `config.json` then decides on watch mode), `--watch` for
+  `/factory run --watch`, and `--no-watch` for `/factory run <n>` and for a
+  request under **/factory <anything>** that puts a job back to work. It
+  prints `LEASE: TAKEN watch=on` or `watch=off`. When it exits non-zero, tell
+  the user its message and stop: no update check, no dashboard, no queue read.
+  When it warns that it took over a stale lease, pass the warning on.
+- **Reading it.** `factory/bin/job lease` prints who holds it (`(this
+  session)` when you do), whether the run is in watch mode (`watch`), the
+  watcher's task id (`watcher`) and its ignore list (`ignore`).
+- **Releasing it.** Every way a run ends releases it: after the watcher is
+  stopped, the last step is `factory/bin/job lease release`. That includes a
+  run you stop early, for any reason. The one exception is a lost lease.
+- **Losing it.** When `job watch` exits 3, or a `job` command refuses because
+  another session holds the lease, another run has taken over. Stop this
+  session's agents, gates, merges and watcher, start nothing, move no job,
+  tell the user who holds the lease (or that it was released, when the error
+  says so), and end without releasing it.
 
 ## Spawning agents
 
@@ -128,9 +159,9 @@ Resuming an agent with `SendMessage` takes no model or effort: it keeps both
 from its spawn. A config change takes effect at the agent's next fresh spawn;
 don't respawn an agent to pick it up. Each agent replies with one line;
 you are notified when it finishes, and you advance that job then. While agents
-run, never poll or wait yourself: before you end your turn, make sure the queue
-watcher runs (see **Watching the queue**), then end your turn with a one-line
-status.
+run, never poll or wait yourself: before you end your turn, make sure exactly one
+queue watcher runs (see **Watching the queue**), then end your turn with a
+one-line status.
 
 Every prompt starts with the job's header: the line `factory/bin/job header
 <id>` prints, copied exactly. It names the job folder, the workspace, the repo,
@@ -191,17 +222,24 @@ stderr. Pass that line on to the user whichever command printed it: a move, any
 queue read, or the watcher, on a `WATCH: IDLE` exit too.
 
 **Watching the queue.** The `--startable` reads run only at transitions, and
-a step can take most of an hour. So whenever at least one agent is running and
-you're about to end your turn, make sure exactly one `factory/bin/job watch` is
-running. It runs `factory/bin/job queue --peek` (the same rows as
-`--startable`, without its moves) every `queue_poll_seconds`, and exits when
-there is something to do.
+a step can take most of an hour. The lease's heartbeat also needs refreshing
+while a step runs. So make sure exactly one `factory/bin/job watch` is running
+before you start a gate or `factory/bin/job merge`, and before you end any turn
+while an agent, gate or merge is running. It runs
+`factory/bin/job queue --peek` (the same rows as `--startable`, without its
+moves) every `queue_poll_seconds`, and exits when there is something to do. This is the busy watcher. `job watch --idle` is the
+idle watcher: it runs for `queue_idle_watch_max_seconds` and goes on through
+failed polls. It is for watch mode with nothing running (step 4 of
+**/factory run**), and it stands in for a busy watcher that failed.
 
 - **Starting.** Start it with the Bash tool's `run_in_background`, adding
   `--ignore <ids>` (comma-separated) when the run's ignore list isn't empty.
   Its `timeout` must be above `queue_watch_max_seconds`: read that once per
   run from `config.json` (default 3000) and pass it plus 600 seconds, in ms
-  (3600000 for the default). Keep its task id, and never start a second
+  (3600000 for the default). For `job watch --idle`, do the same with
+  `queue_idle_watch_max_seconds` (default 6600, so 7200000). `--idle` comes
+  before `--ignore`. After each start, record its task id with
+  `factory/bin/job lease watcher <task-id>`, and never start a second
   `job watch` while one runs.
 - **Exit 0 with rows** (`merged?`, `closed?`, `new` or `resume` lines): run
   `factory/bin/job queue --startable` and act on its lines as above: tell the
@@ -212,17 +250,30 @@ there is something to do.
   parks at its next stage boundary; leave its agent running. Add to the run's
   ignore list the issue of every watcher row that `--startable` printed no
   `moved`, `new` or `resume` line for, and of every `new` line whose
-  `job create` failed. Then start a new watcher and end your turn.
-- **Exit 0 with `WATCH: IDLE`**: nothing turned up in
-  `queue_watch_max_seconds`. Start a new watcher and end your turn with no
-  status line, or a very short one.
-- **Non-zero exit**: tell the user in one line that mid-step pickup is paused,
-  with the error it printed. Don't start a watcher again until the next
-  transition; the `--startable` reads after each transition carry on.
+  `job create` failed. Then start a new busy watcher when any agent, gate or
+  merge is running, or go back to step 4's idle watcher when none is, and end
+  your turn.
+- **Exit 0 with `WATCH: IDLE`**: nothing turned up in its time. With work
+  running, start a busy watcher with the same ignore list. With nothing
+  running (watch mode), start the next idle watcher with an empty ignore list,
+  so a ticket that once failed to start gets another try. End your turn with
+  no status line, or a very short one.
+- **Non-zero exit whose error names a `config.json` setting**: don't start a
+  watcher again. Tell the user. If nothing is running, end the run and release
+  the lease.
+- **Exit 3**: the lease is lost. Do what **Losing it** says under
+  **The lease**.
+- **Busy watcher, any other non-zero exit**: tell the user in one line that
+  mid-step pickup is paused, with the error it printed. Then start
+  `job watch --idle` in its place with the same ignore list: it keeps the
+  lease fresh, and picks tickets up once polls work again.
+- **Idle watcher, any other non-zero exit**: tell the user in one line that
+  new tickets aren't being picked up, with the error it printed, and start
+  another with the same ignore list.
 
 This doesn't break "never poll": the watcher is a script, so its polling costs
-no tokens, and it wakes you only when there is something to do, or once per
-`queue_watch_max_seconds`.
+no tokens, and it wakes you only when there is something to do, or when its time
+runs out.
 
 **intake.** Spawn `intake` with `<header>`. When it returns, read its
 decision:
@@ -415,9 +466,17 @@ its PR or branch merges.
 ## /factory run
 
 `/factory` with nothing after it is this command: do exactly what follows.
+`/factory run --watch` is this command in **watch mode**: when the queue
+drains, the run keeps watching for new tickets instead of ending.
+`idle_watch_enabled: true` in `config.json` makes a plain `/factory run` do
+that too.
 
-**Before step 0: check for an update.** Run `factory/bin/update-check` once,
-before anything else. It asks the reference repository named in
+**First: take the lease.** Run `factory/bin/job lease take`, with `--watch` for
+`/factory run --watch`, before anything else (see **The lease**). If it is
+refused, tell the user and stop.
+
+**Before step 0: check for an update.** Then run `factory/bin/update-check`
+once. It asks the reference repository named in
 `factory/reference.json` whether the factory has changed since this install,
 and prints one line. Run it once per invocation: not again on any later queue
 read, the per-transition `--startable` reads included, and not after an update.
@@ -443,10 +502,13 @@ read, the per-transition `--startable` reads included, and not after an update.
   - **The update stops partway**: if it stopped before changing any file (a
     precondition failed, say), tell the user why and go on with the current
     install. If it stopped after changing files (verification failed, say),
-    stop the run and tell the user what state the install is in. Never run
-    jobs on a half-updated install.
+    stop the run, release the lease and tell the user what state the install
+    is in. Never run jobs on a half-updated install.
 
-0. Start the dashboard: run `factory/bin/dashboard` with the Bash tool's
+0. Take the lease again, with the same flag as before: the update question can
+   wait longer than a lease lasts, and an update can come from an install
+   without one. If it is refused, tell the user and stop. Then start the
+   dashboard: run `factory/bin/dashboard` with the Bash tool's
    `run_in_background`. It serves the board on 127.0.0.1 only and prints its
    URL, or says it's already running; tell the user the URL once. If it says
    the port is taken, tell the user how to change `dashboard_port` and carry
@@ -472,13 +534,74 @@ read, the per-transition `--startable` reads included, and not after an update.
 3. After every transition, run `factory/bin/job queue --startable` as
    **Advancing a job** says, and start its `resume` lines you aren't already
    running and its `new` lines.
-4. When nothing is queued or running, stop the `job watch` watcher by its task
-   id if one is running. Then print `factory/bin/job summary <ids>`
-   for the jobs this run touched, then list what waits on a human: PRs to
-   review (merge one to approve it, or give feedback with `/factory`), specs
-   held for a decision (approve one or send it back with `/factory`),
-   questions waiting on authors, and parked jobs (reopen or relabel the ticket
-   to resume one, or reject it with `/factory`).
+4. When nothing is queued or running, the queue has drained. Read the mode
+   from the `watch` line of `factory/bin/job lease`, not from memory. A
+   question from **Pausing** that the user hasn't answered yet comes first:
+   do what that section says.
+
+   **Outside watch mode** (`watch: false`), the run ends:
+   1. Stop the `job watch` watcher by its task id if one is running.
+   2. Print `factory/bin/job summary <ids>` for the jobs this run touched,
+      then list what waits on a human: PRs to review (merge one to approve it,
+      or give feedback with `/factory`), specs held for a decision (approve
+      one or send it back with `/factory`), questions waiting on authors, and
+      parked jobs (reopen or relabel the ticket to resume one, or reject it
+      with `/factory`).
+   3. Run `factory/bin/job lease release`.
+
+   **In watch mode** (`watch: true`), the run goes on:
+   1. Stop the busy watcher by its task id if one is running.
+   2. Print the summary and the list of what waits on a human, as above, for
+      the jobs this batch touched: those since the last drain.
+   3. Start `factory/bin/job watch --idle` in the background, with the current
+      ignore list and a `timeout` of `queue_idle_watch_max_seconds` plus 600
+      seconds, in ms (7200000 for the default).
+   4. Record its task id with `factory/bin/job lease watcher <task-id>` and
+      end your turn. Don't release the lease.
+
+   When it exits, act as **Watching the queue** says and carry on with the run;
+   the next drain comes back to this step and prints its own summary. A wake that starts no job prints no
+   summary: go straight back to an idle watcher.
+
+**Pausing.** In watch mode with nothing running, any message from the user
+other than `/factory stop` pauses watching: stop the idle watcher by its task
+id, do what they asked, then ask whether to keep watching.
+
+- **Nothing is running after that**: run `factory/bin/job lease release` before
+  you end your turn with the question. On yes, run
+  `factory/bin/job lease take --watch` and start the idle watcher as in step 4;
+  if the lease is refused, say who holds it and end. On no, the run is over.
+- **The request started a job**: keep the lease, and start the busy watcher as
+  for any job. The answer sets the mode: `factory/bin/job lease take --watch`
+  on yes, `factory/bin/job lease take --no-watch` on no. With no answer by the
+  time the queue drains, stop the watcher, print the summary, release the
+  lease and ask again; a yes then works as in the first case.
+- **The message is a new `/factory run`, with or without `--watch`**: start
+  that run. Its own flag, or the setting, decides the mode. Don't ask.
+
+A message while jobs are running doesn't pause anything: handle it and carry on.
+
+**Context in watch mode.** A watching session can live for days, so carry
+nothing from one batch to the next except each batch's one summary line. After
+a compaction, run `factory/bin/job lease` and take from it, not from memory:
+whether this session still holds the lease, whether the run is in watch mode,
+the watcher's task id and its ignore list. If the lease isn't this session's
+any more, do what **Losing it** says. Then read the queue.
+
+**Scheduled runs.** The lighter alternative to watch mode is a plain
+`/factory run` on a schedule: `/loop` in an open session, cron with
+`claude -p "/factory run"`, or a CI job. When the user asks for one, tell them:
+
+- Each run drains the queue and exits. One that overlaps another session's run
+  is refused by the lease.
+- A new ticket waits up to the schedule's interval, and every run pays the
+  startup cost again.
+- `idle_watch_enabled` must be off, or the first run never ends.
+- The session must stay open until its background agents finish. Check that
+  with one run before scheduling it.
+
+Either way, keeping a session alive for days (a laptop that sleeps, a container
+that is reclaimed) is up to the environment it runs in.
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
 stopped. For a `resume` job, run its stage's step again: `intake` and `spec`
@@ -502,16 +625,40 @@ bare header.
 
 ## /factory run <n>
 
-Run one issue with the same steps. First check for an update and start the
-dashboard, as in **Before step 0** and step 0 above, then look at the queue.
+Run one issue with the same steps. When this session already has jobs running,
+the issue joins that run: skip to reading the queue, and leave the lease alone,
+since taking it here would turn the run's watch mode off. Otherwise first run
+`factory/bin/job lease take --no-watch`, and stop if it is refused. Then check
+for an update, take the lease again with `--no-watch` and start the dashboard,
+as in **Before step 0** and step 0 above, and look at the queue.
 Read it with `factory/bin/job queue --park`, or with plain
 `factory/bin/job queue` when this session has any agent running, as in step 1.
 If it shows a job for the issue, resume that job (a `skip` line in stage
 `parked` can't resume yet: tell the user what its note says and stop); otherwise
-`factory/bin/job create <n>`. Before the summary line for that job, which
-finishes the run, stop the `job watch` watcher by its task id if one is
-running. No watcher may be left running after a run ends, including when you
-stop a run early.
+`factory/bin/job create <n>`. To finish the run, stop the `job watch` watcher
+by its task id if one is running, print the summary line for that job, and run
+`factory/bin/job lease release`. No watcher and no lease may be left after a run
+ends, including when you stop a run early, as for the `parked` line above.
+(An issue that joined a run ends with that run instead.)
+
+## /factory stop
+
+Exactly `/factory stop`; it isn't **/factory <anything>**. It stops this
+session's run at once, in watch mode or not, whether watching came from the
+flag or the setting. Run `factory/bin/job lease` first:
+
+- **This session holds the lease**:
+  1. Stop the watcher by its task id, and every agent, gate and
+     `job merge` this session has running.
+  2. Print `factory/bin/job summary <ids>` for the jobs this run touched and
+     the list of what waits on a human, as in step 4. Say which jobs were
+     stopped mid-step: they keep their stage and resume at the next
+     `/factory run`.
+  3. Run `factory/bin/job lease release`.
+- **Another session holds it**: say which one, and that it must be stopped
+  there. If it is `LEASE: STALE`, that run is probably dead: say that the next
+  `/factory run` takes it over.
+- **Nobody holds it** (`LEASE: FREE`): say there's nothing to stop.
 
 ## /factory <anything>
 
@@ -519,6 +666,15 @@ Anything else after `/factory` is the user talking to the factory. Work out
 what they want and act on it. Every change of state still goes through the
 scripts. When it isn't clear which job they mean, or whether it's feedback or a
 new feature, ask.
+
+**Requests that put a job back to work** need the lease: feedback, approving a
+held spec, sending one back, and answering a `needs-info` question. Unless this
+session already holds it, run `factory/bin/job lease take --no-watch` first,
+before any command below. If it is refused, tell the user which session holds
+it, and to give the request there. A run started this way ends like any other:
+step 4 of **/factory run**, the lease released. If the command itself refuses
+and nothing is running, release the lease then. Questions, rejections, `merged`
+and `delivered` need no lease.
 
 - **A question** (status, cost, why a job escalated, what a reviewer said):
   answer from `factory/bin/job summary`, `job.json` and the job's files. Here
@@ -629,6 +785,9 @@ new feature, ask.
   <the feature, verbatim>
   EOF
   ```
+
+  When another session holds the lease, the issue is still filed: tell the user
+  that session's run picks it up, or the next `/factory run` does.
 
 ## Guardrails
 
