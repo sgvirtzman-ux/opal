@@ -47,7 +47,8 @@ import subprocess
 import time
 import uuid
 from datetime import datetime
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -56,6 +57,30 @@ MARKER = "<!-- factory -->"  # GitHub: first line of every factory comment
 
 class TrackerError(Exception):
     pass
+
+
+def _send(req, what, timeout=30):
+    """One HTTP request: (the HTTPError it was answered with, or None, and the answer's whole body).
+
+    Everything that keeps a whole answer from arriving (no connection, a timeout, one that's
+    dropped or cut short part way) is a TrackerError, so callers have one failure to handle."""
+    try:
+        try:
+            with urlopen(req, timeout=timeout) as res:
+                return None, res.read()
+        except HTTPError as e:
+            return e, e.read()
+    except (OSError, HTTPException) as e:  # OSError: URLError and timeouts; HTTPException: IncompleteRead
+        raise TrackerError(f"{what}: {getattr(e, 'reason', None) or e}")
+
+
+def _json(raw, what):
+    """An answer's JSON; a TrackerError when it isn't any (a login page, a proxy's error, half an answer)."""
+    try:
+        return json.loads(raw)
+    except ValueError:
+        text = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+        raise TrackerError(f"{what}: not JSON: {text.strip()[:500] or '(empty)'}")
 
 
 def parse_time(text):
@@ -79,8 +104,9 @@ def reopened_after(job, reopened):
     """The issue's reopen (an issue's `reopened`) if it is news to `job`, else None.
 
     News means it came after the job started, and isn't the reopen the job was
-    itself started for (job.json `reopened`) or the factory's own move back
-    into the reopened status when it rejected the job (`put_back`). The first
+    itself started for (job.json `reopened`), the factory's own move back
+    into the reopened status when it rejected the job, or the reopen that
+    brought a parked job's ticket back (both `put_back`). The first
     of those matters because job.json times are whole seconds: a job started in
     the same second as its reopen could otherwise read as older than it.
     """
@@ -133,10 +159,16 @@ class GitHub:
     def _gh(self, *args):
         if self.slug and args[0] == "issue":
             args = (*args, "--repo", self.slug)
-        res = subprocess.run(["gh", *args], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        try:
+            res = subprocess.run(["gh", *args], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise TrackerError(f"couldn't run `gh`: {e}")
         if res.returncode != 0:
             raise TrackerError(f"`gh {' '.join(args)}` failed: {(res.stderr or res.stdout).strip()}")
         return res.stdout
+
+    def _gh_json(self, *args):
+        return _json(self._gh(*args), f"`gh {' '.join(args)}`")
 
     def parse_id(self, text):
         text = text.strip().lstrip("#")
@@ -159,8 +191,8 @@ class GitHub:
         return self._me
 
     def fetch(self, issue_id):
-        i = json.loads(self._gh("issue", "view", str(issue_id), "--json",
-                                "number,title,body,author,labels,state,stateReason,url,comments"))
+        i = self._gh_json("issue", "view", str(issue_id), "--json",
+                          "number,title,body,author,labels,state,stateReason,url,comments")
         reopened = i["state"] == "OPEN" and i.get("stateReason") == "REOPENED"
         return {
             "id": i["number"], "ref": f"#{i['number']}", "title": i["title"], "body": i["body"] or "",
@@ -186,8 +218,8 @@ class GitHub:
         return {"at": at, "by": by or None, "from": "closed"}
 
     def list_queue(self, label):
-        issues = json.loads(self._gh("issue", "list", "--label", label, "--state", "open",
-                                     "--limit", "200", "--json", "number,title,stateReason"))
+        issues = self._gh_json("issue", "list", "--label", label, "--state", "open",
+                               "--limit", "200", "--json", "number,title,stateReason")
         return [{"id": i["number"], "title": i["title"], "reopened": i.get("stateReason") == "REOPENED"}
                 for i in issues]
 
@@ -445,20 +477,18 @@ class Jira(Workflow):
         req = Request(url, data=data, method=method, headers={
             "Authorization": self._auth(), "Accept": "application/json",
             "Content-Type": content_type, **(headers or {})})
-        try:
-            with urlopen(req, timeout=30) as res:
-                raw = res.read()
-        except HTTPError as e:
-            detail = e.read().decode(errors="replace")
+        what = f"Jira {method} {path}"
+        failed, raw = _send(req, what)
+        if failed:
+            detail = raw.decode(errors="replace")
             try:
                 err = json.loads(detail)
                 detail = "; ".join(err.get("errorMessages", []) + [f"{k}: {v}" for k, v in err.get("errors", {}).items()]) or detail
             except ValueError:
                 pass
-            raise TrackerError(f"Jira {method} {path}: HTTP {e.code}: {detail.strip()[:500]}")
-        except URLError as e:
-            raise TrackerError(f"Jira {method} {path}: {e.reason}")
-        return json.loads(raw) if raw else None
+            raise TrackerError(f"{what}: HTTP {failed.code}: {detail.strip()[:500]}")
+        # A write can answer with nothing; a read that does was cut short.
+        return _json(raw, what) if raw or method == "GET" else None
 
     def _issue_path(self, key, suffix=""):
         return f"/rest/api/3/issue/{quote(key)}{suffix}"
@@ -768,21 +798,12 @@ class Linear(Workflow):
         req = Request(self.api_url, data=body, method="POST", headers={
             "Authorization": self._key(), "Content-Type": "application/json", "Accept": "application/json"})
         retry_after = None
-        try:
-            with urlopen(req, timeout=30) as res:
-                raw = res.read()
-        except HTTPError as e:
-            raw = e.read()
-            if e.code == 429:
-                retry_after = e.headers.get("Retry-After")
-            elif not raw.strip().startswith(b"{"):
-                raise TrackerError(f"Linear {op}: HTTP {e.code}: {raw.decode(errors='replace').strip()[:500]}")
-        except URLError as e:
-            raise TrackerError(f"Linear {op}: {e.reason}")
-        try:
-            out = json.loads(raw) if raw else {}
-        except ValueError:
-            raise TrackerError(f"Linear {op}: not JSON: {raw.decode(errors='replace').strip()[:500]}")
+        failed, raw = _send(req, f"Linear {op}")
+        if failed and failed.code == 429:
+            retry_after = failed.headers.get("Retry-After")
+        elif failed and not raw.strip().startswith(b"{"):
+            raise TrackerError(f"Linear {op}: HTTP {failed.code}: {raw.decode(errors='replace').strip()[:500]}")
+        out = _json(raw, f"Linear {op}") if raw else {}
         errors = out.get("errors") or []
         limited = retry_after is not None or any((e.get("extensions") or {}).get("code") == "RATELIMITED"
                                                 for e in errors)
@@ -1087,14 +1108,11 @@ class Linear(Workflow):
             raise TrackerError(f"Linear FactoryFileUpload: no upload prepared for {name}")
         headers = {"Content-Type": up.get("contentType") or "application/octet-stream",
                    **{h["key"]: h["value"] for h in up.get("headers") or []}}
-        try:
-            with urlopen(Request(up["uploadUrl"], data=data, method="PUT", headers=headers), timeout=60):
-                pass
-        except HTTPError as e:
-            raise TrackerError(f"Linear upload of {name}: HTTP {e.code}: "
-                               f"{e.read().decode(errors='replace').strip()[:300]}")
-        except URLError as e:
-            raise TrackerError(f"Linear upload of {name}: {e.reason}")
+        failed, raw = _send(Request(up["uploadUrl"], data=data, method="PUT", headers=headers),
+                            f"Linear upload of {name}", timeout=60)
+        if failed:
+            raise TrackerError(f"Linear upload of {name}: HTTP {failed.code}: "
+                               f"{raw.decode(errors='replace').strip()[:300]}")
         self._mutate("FactoryAttachmentCreate", """mutation FactoryAttachmentCreate($input: AttachmentCreateInput!) {
           attachmentCreate(input: $input) { success } }""",
                      {"input": {"issueId": issue_id, "url": up["assetUrl"], "title": name,

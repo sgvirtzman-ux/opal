@@ -139,18 +139,29 @@
     if (stage === 'needs-decision') return 'decision needed'
     if (stage === 'needs-human') return 'your call'
     if (stage === 'needs-info') return 'asked author'
+    if (stage === 'parked') return 'parked'
     if (stage === 'rejected') return 'rejected'
     return null
   }
 
-  function hint(job, stage, kind) {
+  function hint(job, stage, kind, parked) {
     if (stage === 'needs-decision') return ['approve the spec or send it back', '/factory <anything>']
+    if (parked) return [`${parked.reason}; resumes from ${parked.stage}`, 'once the ticket is open and labeled again: /factory run', 'or reject it: /factory <anything>']
     if (stage !== 'needs-human' && stage !== 'handoff') return []
     const first = stage === 'handoff' && kind === 'files' ? 'run the files on the ticket, then close it'
       : stage === 'handoff' && kind === 'both' ? `run the files, then merge ${job.pr ? `PR #${job.pr}` : job.branch}`
       : stage === 'handoff' ? `open a PR from ${job.branch} and merge it`
       : job.pr ? `merge PR #${job.pr} to approve` : null
     return [first, 'or give feedback: /factory <anything>'].filter(Boolean)
+  }
+
+  // Where a parked job stopped and why (job.json `parked`); null for any other job.
+  function parkedFrom(job, stage) {
+    if (stage !== 'parked') return null
+    const p = job.parked && typeof job.parked === 'object' ? job.parked : {}
+    if (LIVE.has(p.stage)) return { stage: p.stage, reason: String(p.reason) }
+    warn('a parked job with no stage to resume from', job.id)
+    return null
   }
 
   // A job for a reopened ticket arrives by the return truck, not the tube.
@@ -179,6 +190,7 @@
     const [num, ...slug] = folder.split('-')
     const ended = DONE.has(stage) && job.ended ? (nowMs - new Date(job.ended)) / DAY_MS : NaN
     const age = Number.isNaN(ended) ? null : ended
+    const parked = parkedFrom(job, stage)
     return {
       id: folder, num, slug: slug.join('-'),
       title: typeof job.title === 'string' && job.title ? job.title : folder,
@@ -208,7 +220,8 @@
       advisory: Array.isArray(agents.advisory) ? agents.advisory.filter((r) => reviewers.includes(r)) : [],
       links: links(job),
       flag: flag(stage, kind),
-      hint: hint(job, stage, kind),
+      hint: hint(job, stage, kind, parked),
+      parked,
       reopen: reopen(job),
       // The other repos' parts of an issue that spans repos: one small parcel each, in that repo's color.
       splits: Array.isArray(job.split_issues) ? job.split_issues.length : 0,
@@ -427,10 +440,12 @@
       } else {
         view.verdicts = verdictsFromJob(view, job)
       }
-      if (DECIDING.has(view.stage)) work.push(decision(view))
+      // A parked job has the files of the stage it stopped in.
+      const stage = view.parked ? view.parked.stage : view.stage
+      if (DECIDING.has(stage)) work.push(decision(view))
       // Back at work: whatever was decided before is history, and the next decision.md is read afresh.
       else for (const key of decisionCache.keys()) if (key.startsWith(`${view.id}/`)) decisionCache.delete(key)
-      if (view.kind !== 'code' && !NO_FILES_YET.has(view.stage)) {
+      if (view.kind !== 'code' && !NO_FILES_YET.has(stage)) {
         work.push(filesCount(view).then((n) => { view.filesCount = n }))
       }
       await Promise.all(work)

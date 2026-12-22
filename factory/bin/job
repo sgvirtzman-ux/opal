@@ -27,11 +27,15 @@ factory never merges a job that has them: a person has to run them.
 Usage:
   job queue                      what /factory run should do with each labeled issue
   job queue --startable          the same sweep, printing only a `moved` row for each job it moved,
-                                 then the `new` rows and replied `resume` rows that fit a free slot;
+                                 then the `new` rows and the `resume` rows (a reply, a parked job whose
+                                 ticket is back in the queue) that fit a free slot;
                                  nothing when there is nothing to do
+  job queue --park               plain `job queue`, first parking each running job whose ticket was closed or lost
+                                 the queue label, so its slot goes to work that waits. Only for the start of a
+                                 run, when no agent is on any job: an agent still working would lose its slot
   job queue --peek               --startable's rows without its moves or job locks: `merged?` or `closed?`
-                                 for each job it would move or whose issue left the queue, then the same
-                                 `new` and replied `resume` rows; changes nothing
+                                 for each job it would move or whose ticket was closed or unlabeled, then the same
+                                 `new` and `resume` rows; changes nothing
   job watch [--ignore <ids>]     `queue --peek` every queue_poll_seconds, run in the background: exits 0
                                  printing its rows whose issue isn't in --ignore (ids, commas), or
                                  `WATCH: IDLE` after queue_watch_max_seconds; exits 1 after 3 failed polls
@@ -44,7 +48,13 @@ Usage:
                                  also files a ticket for each repo in intake.md's `## Other repos`.
                                  With tracker.subtasks (Jira or Linear), intake → spec opens the
                                  sub-task (Linear: sub-issue) the job is tracked on from then on (and
-                                 files the other repos' parts as sub-tasks of the same issue)
+                                 files the other repos' parts as sub-tasks of the same issue).
+                                 When the ticket of a job in a running stage was closed or lost the queue
+                                 label, the job is parked instead of moved: it keeps its work, holds no slot,
+                                 and prints `parked` with the stage it resumes from
+  job advance <parked job> <stage>
+                                 parked → the stage it was parked from, once its ticket is open and labeled
+                                 again and a slot is free
   job advance <job> needs-decision
                                  spec → needs-decision, when config.json `spec_hold` is on and spec.md
                                  has a `## Decisions needed` section: the job waits, before any
@@ -62,7 +72,8 @@ Usage:
                                  When GitHub queues the PR instead of merging it at once, the
                                  job stays in merging, waiting for GitHub to merge it: a later
                                  `job queue` or `job merge` finishes it, or escalates it;
-                                 a job with deliverable files puts them on the ticket and hands off
+                                 a job with deliverable files puts them on the ticket and hands off.
+                                 Parks the job instead when its ticket was closed or lost the queue label
   job merged <job>               mark a handed-off job merged by hand (a squash merge git can't see)
   job delivered <job>            mark a handed-off files job done by hand (its files have run)
   job feedback <job>             needs-human or handoff → build, with your feedback (stdin) as feedback-<k>.md;
@@ -70,8 +81,8 @@ Usage:
                                  (spec.md is kept as spec-<m>.md)
   job feedback <job> --from-issue
                                  the same, with the ticket's comments since the factory's last one
-  job reject <job>               needs-info, needs-decision, needs-human or handoff → rejected, with
-                                 your reason (stdin)
+  job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
+                                 with your reason (stdin)
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate, cost and tokens from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, tokens and cost, time
@@ -138,24 +149,28 @@ import workspace  # noqa: E402
 LABELS = trackers.labels(CONFIG)
 
 TRANSITIONS = {
-    "intake": {"needs-info", "rejected", "spec"},
+    "intake": {"needs-info", "rejected", "spec", "parked"},
     "needs-info": {"intake", "rejected"},
-    "spec": {"build", "needs-decision"},
+    "spec": {"build", "needs-decision", "parked"},
     "needs-decision": {"build", "spec", "rejected"},
-    "build": {"gate", "needs-human"},
-    "gate": {"review", "build", "needs-human"},
-    "review": {"approve", "build", "needs-human"},
-    "approve": {"merging", "needs-human"},
-    "merging": {"needs-human", "handoff"},
+    "build": {"gate", "needs-human", "parked"},
+    "gate": {"review", "build", "needs-human", "parked"},
+    "review": {"approve", "build", "needs-human", "parked"},
+    "approve": {"merging", "needs-human", "parked"},
+    "merging": {"needs-human", "handoff", "parked"},
     "needs-human": {"build", "rejected"},
     "handoff": {"build", "rejected", "delivered"},
+    "parked": {"intake", "spec", "build", "gate", "review", "approve", "merging", "rejected"},
 }
 # delivered: a files-only job whose files the team has run (the ticket closed).
 TERMINAL = {"merged", "rejected", "delivered"}
 # Any unfinished job can move to merged once its work is merged, whether the
 # factory merged it, the team merged a handed-off branch, or a person merged
 # it mid-round.
-WAITING = {"needs-info", "needs-decision", "needs-human", "handoff"}
+# parked: a job whose ticket was closed or lost the queue label while it ran. It
+# keeps its work and goes back only to the stage it was parked from (job.json `parked`).
+WAITING = {"needs-info", "needs-decision", "needs-human", "handoff", "parked"}
+PARKS = {stage for stage, to in TRANSITIONS.items() if "parked" in to}
 # A job that's done with its ticket: its work reached the team (merged,
 # delivered), or it was rejected. When the ticket is reopened after that, the
 # reopen is a new job for the same issue (reopen_of names this one): the old
@@ -234,6 +249,8 @@ def host(job_or_repo):
 
 def waiting_labels(stage, job):
     """The labels a job in a waiting stage carries on its issue."""
+    if stage == "parked":
+        return []
     if stage == "handoff":
         return ([LABELS["handoff"]] if deliverables.has_code(job) else []) + \
                ([LABELS["files_ready"]] if deliverables.has_files(job) else [])
@@ -461,6 +478,54 @@ def require_slot(job_id):
     busy = [j["id"] for j in running(all_jobs()) if j["id"] != job_id]
     require(len(busy) < CONCURRENCY,
             f"concurrency {CONCURRENCY} reached; running: {', '.join(busy)}")
+
+
+# What puts a ticket back in the queue, for each reason a job is parked.
+RESTORE = {"ticket closed": "reopen the ticket", "label removed": f"restore the `{LABELS['queue']}` label"}
+
+
+def queue_ticket(job):
+    """The ticket the job was queued by, or None, with a warning, when it can't be read."""
+    try:
+        return tracker().fetch(job["issue"])
+    except trackers.TrackerError as e:
+        print(f"job: warning: {job['id']}: couldn't check that {issue_ref(job)} is still in the queue: "
+              + " ".join(str(e).split()), file=sys.stderr)
+        return None
+
+
+def withdrawn(issue):
+    """Why a ticket doesn't belong in the queue: RESTORE's keys, or empty when it's open and labeled."""
+    return ([] if issue["open"] else ["ticket closed"]) + \
+           ([] if LABELS["queue"] in issue["labels"] else ["label removed"])
+
+
+def withdrawal(job):
+    """Whether the job's ticket was taken out of the queue, from the ticket itself: a listing can leave
+    out a ticket that's open and labeled. Returns withdrawn()'s reasons, or None when it can't be read."""
+    issue = queue_ticket(job)
+    return None if issue is None else withdrawn(issue)
+
+
+def park(job, reason):
+    """Move a job in a running stage to parked and save it. Only job.json (and its event log) changes."""
+    job["parked"] = {"stage": job["stage"], "reason": reason, "at": now()}
+    event_note(job, reason=reason)
+    save(finish(job, "parked"))
+
+
+def park_at_boundary(job):
+    """Park the job, and say so, when its ticket was closed or lost the queue label. Returns whether it did.
+    For `job advance` and `job merge`, before they do anything else. A job whose work is merged, or
+    whose PR is with GitHub to merge, carries on: a merge can be what closed the ticket."""
+    if job["stage"] not in PARKS or submitted(job):
+        return False
+    gone = withdrawal(job)
+    if not gone or (deliverables.has_code(job) and host(job) and host(job).is_merged(job)):
+        return False
+    park(job, gone[0])
+    print(f"{job['id']}: parked (round {job['round']}): {gone[0]}; resumes from {job['parked']['stage']}")
+    return True
 
 
 def resolve(arg):
@@ -1185,12 +1250,17 @@ def next_round(job):
     job["reviews"] = {}
 
 
-def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
+def require_legal(job, stage, reviewer_failed=False):
     old = job["stage"]
     require(not reviewer_failed or (old, stage) == ("review", "needs-human"),
             f"--reviewer-failed is only for review → needs-human, not {old} → {stage}")
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
+
+
+def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
+    old = job["stage"]
+    require_legal(job, stage, reviewer_failed)
     d = job_dir(job["id"])
     decision = header(d / "intake.md").get("DECISION") if (d / "intake.md").exists() else None
     # Scope is the brief for what gets built: the ticket gets it on ACCEPT only.
@@ -1227,12 +1297,14 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         tracker().comment(track(job), f"### Factory: rejected\n\n{reason}")
         warn_early_splits(job, f"{track_ref(job)} was rejected, so its change won't merge")
         if track(job) != job["issue"]:  # the sub-task loses the waiting labels; the issue, only the queue label
-            tracker().remove_labels(track(job), waiting_labels(old, job))
+            if waiting_labels(old, job):
+                tracker().remove_labels(track(job), waiting_labels(old, job))
             tracker().remove_labels(job["issue"], [LABELS["queue"]])
         else:
             tracker().remove_labels(job["issue"], [LABELS["queue"], *waiting_labels(old, job)])
-        if host(job):
-            host(job).discard(job)
+        left = host(job).discard(job) if host(job) else None
+        if left:
+            print(f"job: warning: {job['id']}: {left}. Delete it by hand if nobody needs it.", file=sys.stderr)
         tracker_step(job, f"the {tracker().subtask_noun} wasn't closed" if job.get("ticket") else
                      "the issue wasn't moved back to its ready status", tracker().on_rejected)
         if job.get("reopened"):
@@ -1244,6 +1316,19 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
                 back = None
             if back:
                 job["put_back"] = back
+
+    elif old == "parked":  # back to the stage it was parked from, as it was
+        require_slot(job["id"])
+        issue = queue_ticket(job)
+        require(issue, f"{job['id']} stays parked: {issue_ref(job)} couldn't be read to see that it's back "
+                       "in the queue; try again")
+        gone = withdrawn(issue)
+        require(not gone, f"{job['id']} stays parked ({' and '.join(gone)}): "
+                          f"{' and '.join(RESTORE[g] for g in gone)} first")
+        # The reopen that brought it back is this job's to finish, not a new job's.
+        back = trackers.reopened_after(job, issue["reopened"])
+        if back:
+            job["put_back"] = back
 
     elif old == "intake":
         want = {"needs-info": "NEEDS-INFO", "rejected": "REJECT", "spec": "ACCEPT"}[stage]
@@ -1517,6 +1602,8 @@ def finish(job, stage):
         tracker().add_label(track(job), LABELS["needs_human"])
 
     job["stage"] = stage
+    if stage != "parked":
+        job.pop("parked", None)
     if stage in TERMINAL:
         remove_worktree(job)
 
@@ -1717,17 +1804,19 @@ def cmd_create(arg):
     print(job_id)
 
 
-def queue_rows(on_moved=None, peek=False):
-    """The sweep `job queue` runs, and its rows: (every row, in the order to start them; the `resume`
-    and `new` rows among them that fit in the concurrency slots, in the same order; a `moved` row for
-    each job the sweep moved, in the order it moved them). Rows that don't fit show as `hold` until a
-    running job finishes. on_moved, when given, gets each `moved` row as soon as the sweep records it
-    (--startable prints it then), so a later failure in the sweep can't lose a move already saved.
+def queue_rows(on_moved=None, peek=False, park_withdrawn=False):
+    """The sweep `job queue` runs, and its rows: (every row, in the order to start them; the `new` rows,
+    and the `resume` rows of jobs that waited, among them that fit in the concurrency slots, in the same
+    order; a `moved` row for each job the sweep moved, in the order it moved them). Rows that don't fit
+    show as `hold` until a running job finishes. on_moved, when given, gets each `moved` row as soon as
+    the sweep records it (--startable prints it then), so a later failure in the sweep can't lose a move
+    already saved. With park_withdrawn (`queue --park`), the sweep also parks the running jobs whose
+    ticket was closed or lost the queue label, before it counts slots.
 
     With peek (`queue --peek`), the sweep moves nothing and takes no job lock: it reads the jobs with
     peek_jobs(), and in place of each `moved` row it reports a `merged?` or `closed?` row in the job's
     current stage, for a move to merged or delivered (the job counts as moved for the rest of the rows,
-    in memory only) and for a running job whose issue left the queue."""
+    in memory only) and for a running job whose ticket was closed or lost the queue label."""
     everything = peek_jobs() if peek else all_jobs()
     jobs = {j["issue"]: j for j in everything}  # the latest job per issue
     moved = []
@@ -1784,6 +1873,17 @@ def queue_rows(on_moved=None, peek=False):
                 gone_rows.append(("wait", n, j["id"], j["stage"], f"the ticket left the queue but is still open: "
                                   f"close it once its files have run, or give feedback"))
     running_rows, replied_rows, new_rows, other_rows = [], [], [], []
+
+    def submitted_row(n, j):
+        return ("wait", n, j["id"], j["stage"], f"PR #{j['pr']} is submitted; waiting for GitHub to merge it")
+
+    def running_row(n, j):
+        running_rows.append(("resume", n, j["id"], j["stage"], f"round {j['round']}"
+                             + (f" in {j['repo']}" if ws().multi and j.get("repo") else "")))
+
+    def unparked_row(n, j):
+        replied_rows.append(("resume", n, j["id"], j["stage"], f"eligible again: resumes from {j['parked']['stage']}"))
+
     for issue in sorted(issues, key=lambda i: issue_sort_key(i["id"])):
         n = issue["id"]
         j = jobs.get(n)
@@ -1827,18 +1927,40 @@ def queue_rows(on_moved=None, peek=False):
                                f"rejected; to retry, reopen the ticket or delete factory/jobs/{j['id']}"))
         elif j["stage"] in {"merged", "delivered"}:
             other_rows.append(("skip", n, j["id"], j["stage"], j["stage"]))
+        elif j["stage"] == "parked":
+            unparked_row(n, j)
         elif submitted(j):
-            other_rows.append(("wait", n, j["id"], j["stage"],
-                               f"PR #{j['pr']} is submitted; waiting for GitHub to merge it"))
+            other_rows.append(submitted_row(n, j))
         else:
-            running_rows.append(("resume", n, j["id"], j["stage"], f"round {j['round']}"
-                                 + (f" in {j['repo']}" if ws().multi and j.get("repo") else "")))
+            running_row(n, j)
     other_rows += gone_rows
+    # Not listed isn't proof that a ticket left the queue (the listing stops at 200, and a tracker's
+    # own statuses can hide one): look at each such ticket.
     for n, j in sorted(jobs.items(), key=lambda kv: issue_sort_key(kv[0])):
-        if n not in open_numbers and j["stage"] not in TERMINAL | WAITING:
-            other_rows.append(("skip", n, j["id"], j["stage"], f"issue is closed or no longer labeled {LABELS['queue']}"))
+        if n in open_numbers or j["stage"] not in PARKS | {"parked"}:
+            continue
+        if submitted(j):
+            other_rows.append(submitted_row(n, j))
+            continue
+        gone = withdrawal(j)
+        if gone and j["stage"] != "parked" and park_withdrawn:
+            park(j, gone[0])
+        if j["stage"] == "parked" and gone == []:
+            unparked_row(n, j)
+        elif j["stage"] == "parked":
+            why = gone or [j["parked"]["reason"]]  # the lookup failed: what it was parked for
+            other_rows.append(("skip", n, j["id"], j["stage"],
+                               f"{why[0]}; resumes from {j['parked']['stage']}: "
+                               f"{' and '.join(RESTORE[w] for w in why)}, or reject it with /factory"))
+        elif not gone:
+            running_row(n, j)
+        else:
+            other_rows.append(("skip", n, j["id"], j["stage"],
+                               f"{gone[0]}; parks at its next stage boundary, or when the next /factory run starts"))
             if peek:
                 moved.append(("closed?",) + other_rows[-1][1:])
+    for rows in (running_rows, replied_rows):  # the ones not listed go among the rest
+        rows.sort(key=lambda row: issue_sort_key(row[1]))
     # Jobs already in a running stage hold a slot whether or not an agent is on them.
     slots = CONCURRENCY - len(running(jobs.values()))
     rows, admitted = list(running_rows), []
@@ -1852,13 +1974,14 @@ def queue_rows(on_moved=None, peek=False):
     return rows + other_rows, admitted, moved
 
 
-def cmd_queue(startable=False, peek=False):
-    """Every row; with --startable, only the jobs the sweep moved, each printed as the sweep records it,
-    then the rows to start now; with --peek, the moves --startable would make as `merged?` and `closed?`
-    rows, then the same rows to start, all printed once the sweep is done."""
+def cmd_queue(startable=False, peek=False, park_withdrawn=False):
+    """Every row, with --park after parking the jobs whose ticket left the queue; with --startable, only
+    the jobs the sweep moved, each printed as the sweep records it, then the rows to start now; with
+    --peek, the moves --startable would make as `merged?` and `closed?` rows, then the same rows to start,
+    all printed once the sweep is done."""
     def out(row):
         print("\t".join(str(c) for c in row), flush=True)
-    rows, admitted, moved = queue_rows(out if startable else None, peek=peek)
+    rows, admitted, moved = queue_rows(out if startable else None, peek=peek, park_withdrawn=park_withdrawn)
     for row in (moved + admitted if peek else admitted if startable else rows):
         out(row)
 
@@ -1887,6 +2010,7 @@ def cmd_watch(ignore):
     ignored = {i.strip() for i in ignore.split(",")} - {""}
     start = time.monotonic()
     deadline, due, failed = start + most, start + poll, 0
+    warned = set()
     while due < deadline:  # never start a poll after the deadline
         time.sleep(max(0, due - time.monotonic()))
         try:
@@ -1899,6 +2023,10 @@ def cmd_watch(ignore):
             error = "timed out"
         if error is None:
             failed = 0
+            for line in res.stderr.splitlines():  # a ticket that couldn't be read, say: once, not every poll
+                if line.strip() and line not in warned:
+                    warned.add(line)
+                    print(line, file=sys.stderr, flush=True)
             rows = [line for line in res.stdout.splitlines()
                     if line.strip() and (line.split("\t") + [""])[1] not in ignored]
             if rows:
@@ -1914,7 +2042,27 @@ def cmd_watch(ignore):
     print("WATCH: IDLE")
 
 
+def cmd_advance(job, stage, reviewer_failed=False):
+    require(stage != "parked", f"{job['id']}: only the factory's own check of the ticket parks a job")
+    if job["stage"] == "parked":
+        # Not merged or rejected either: the queue, `job merged` and `job reject` make those moves, and a
+        # rejection.md left by a reject that failed part way must not let this one finish it.
+        want = job["parked"]["stage"]
+        require(stage == want, f"{job['id']} was parked from {want}: `job advance` resumes it only there, not in {stage}"
+                + ("; reject it with `job reject`" if stage == "rejected" else ""))
+    require_legal(job, stage, reviewer_failed)
+    if job["stage"] == "parked":  # only the stage changes: nothing is synced from its files
+        save(advance(job, stage))
+    elif stage != "merged" and park_at_boundary(job):
+        return
+    else:
+        save(sync(advance(sync(job), stage, reviewer_failed=reviewer_failed)))
+    print(f"{job['id']}: {job['stage']} (round {job['round']})")
+
+
 def cmd_merge(job):
+    if job["stage"] in {"approve", "merging"} and park_at_boundary(job):
+        return
     sync(job)
     if job["stage"] == "approve":
         save(advance(job, "merging"))
@@ -2112,7 +2260,7 @@ def cmd_spec_approval(job):
 
 def cmd_reject(job, text):
     if job["stage"] not in WAITING:
-        die(f"{job['id']} is in {job['stage']}, not needs-info, needs-decision, needs-human or handoff")
+        die(f"{job['id']} is in {job['stage']}, not needs-info, needs-decision, needs-human, handoff or parked")
     if not text.strip():
         die("no reason on stdin")
     (job_dir(job["id"]) / "rejection.md").write_text(f"REJECTED\n\nBy @{operator()['name']} while the job was {job['stage']}.\n\n{text.strip()}\n", encoding="utf-8")
@@ -2272,16 +2420,14 @@ def main(argv):
         return
     cmd, args = argv[0], argv[1:]
     try:
-        if cmd == "queue" and args in ([], ["--startable"], ["--peek"]):
-            cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"])
+        if cmd == "queue" and args in ([], ["--startable"], ["--peek"], ["--park"]):
+            cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"], park_withdrawn=args == ["--park"])
         elif cmd == "watch" and (not args or len(args) == 2 and args[0] == "--ignore"):
             cmd_watch(args[1] if args else "")
         elif cmd == "create" and len(args) == 1:
             cmd_create(args[0])
         elif cmd == "advance" and (len(args) == 2 or len(args) == 3 and args[2] == "--reviewer-failed"):
-            job = advance(sync(resolve(args[0])), args[1], reviewer_failed=len(args) == 3)
-            save(sync(job))
-            print(f"{job['id']}: {job['stage']} (round {job['round']})")
+            cmd_advance(resolve(args[0]), args[1], reviewer_failed=len(args) == 3)
         elif cmd == "merge" and len(args) == 1:
             cmd_merge(resolve(args[0]))
         elif cmd == "merged" and len(args) == 1:

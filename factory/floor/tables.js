@@ -42,6 +42,7 @@
     "stages": [
       { "stage": "intake", "stand": 0.4, "column": "Intake", "district": "receiving", "live": true, "area": [0.16, 0.46, 0.6, 0.3] },
       { "stage": "needs-info", "stand": 0.5, "column": "Intake", "district": "receiving", "area": [0.1, 0.1, 0.44, 0.2] },
+      { "stage": "parked", "column": "Needs human", "district": "receiving", "area": [0.56, 0.18, 0.42, 0.22] },
       { "stage": "spec", "stand": 0.5, "column": "Spec", "district": "blueprint", "live": true, "area": [0.2, 0.34, 0.6, 0.42] },
       { "stage": "needs-decision", "column": "Needs human", "district": "blueprint", "area": [0.08, 0.1, 0.38, 0.2] },
       { "stage": "build", "stand": 0.45, "column": "Build", "district": "forge", "live": true, "bays": true, "spacing": 3.2, "area": [0.1, 0.3, 0.84, 0.6],
@@ -60,17 +61,18 @@
     "unknown": { "district": "unknown", "area": [0.1, 0.1, 0.8, 0.8] },
 
     "transitions": {
-      "intake": ["needs-info", "rejected", "spec"],
+      "intake": ["needs-info", "rejected", "spec", "parked"],
       "needs-info": ["intake", "rejected"],
-      "spec": ["build", "needs-decision"],
+      "spec": ["build", "needs-decision", "parked"],
       "needs-decision": ["build", "spec", "rejected"],
-      "build": ["gate", "needs-human"],
-      "gate": ["review", "build", "needs-human"],
-      "review": ["approve", "build", "needs-human"],
-      "approve": ["merging", "needs-human"],
-      "merging": ["needs-human", "handoff"],
+      "build": ["gate", "needs-human", "parked"],
+      "gate": ["review", "build", "needs-human", "parked"],
+      "review": ["approve", "build", "needs-human", "parked"],
+      "approve": ["merging", "needs-human", "parked"],
+      "merging": ["needs-human", "handoff", "parked"],
       "needs-human": ["build", "rejected"],
-      "handoff": ["build", "rejected", "delivered"]
+      "handoff": ["build", "rejected", "delivered"],
+      "parked": ["intake", "spec", "build", "gate", "review", "approve", "merging", "rejected"]
     },
     "terminal": ["merged", "rejected", "delivered"],
 
@@ -158,6 +160,7 @@
       ["dock", "quay", "belt"],
       ["quay", "handoff", "belt"],
       ["intake", "needs-info", "belt"],
+      ["intake", "parked", "belt"],
       ["spec", "needs-decision", "belt"],
       ["hub", "needs-human", "rescue"],
       ["hub", "build", "rescue"],
@@ -168,6 +171,7 @@
       ["needs-decision", "rejected", "chute"],
       ["needs-human", "rejected", "chute"],
       ["handoff", "rejected", "chute"],
+      ["parked", "rejected", "chute"],
       ["review", "rail-0", "rail"],
       ["rail-0", "rail-0u", "rail"],
       ["rail-0u", "rail-1", "rail"],
@@ -687,6 +691,24 @@
             { "stage": "spec", "seconds": 10 },
             { "stage": "needs-decision", "seconds": 20 },
             { "stage": "build", "seconds": 22 },
+            { "stage": "gate", "seconds": 6 },
+            { "stage": "review", "seconds": 18 },
+            { "stage": "approve", "seconds": 8 },
+            { "stage": "merging", "seconds": 10 },
+            { "stage": "merged", "seconds": 0 }
+          ]
+        },
+        {
+          "name": "parked",
+          "what": "the ticket loses its label mid-build: the job is parked at the Receiving Dock, then goes back to the bench where it left off",
+          "job": { "risk": "low", "surfaces": [] },
+          "titles": ["Demo: copy a result with one click", "Demo: show thousands separators"],
+          "steps": [
+            { "stage": "intake", "seconds": 10 },
+            { "stage": "spec", "seconds": 12 },
+            { "stage": "build", "seconds": 14 },
+            { "stage": "parked", "seconds": 24, "reason": "label removed" },
+            { "stage": "build", "seconds": 16 },
             { "stage": "gate", "seconds": 6 },
             { "stage": "review", "seconds": 18 },
             { "stage": "approve", "seconds": 8 },

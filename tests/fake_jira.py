@@ -90,6 +90,15 @@ def validate_adf(doc):
     for b in doc["content"]:
         walk(b)
 
+def broken_answer(handler, how):
+    """A 200 whose body stops short of its Content-Length ("truncated"), or is a page of HTML ("garbled")."""
+    raw = b'{"key": "PROJ' if how == "truncated" else b"<html>Sign in</html>"
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(raw) + (500 if how == "truncated" else 0)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body=None):
@@ -111,12 +120,17 @@ class H(BaseHTTPRequestHandler):
         LOG.append((method, path, body))
         # STATE["faults"]: {"method", "prefix", "skip"} fails the request after
         # `skip` matching ones with a 500, once, to test the factory's recovery.
+        # {"method", "prefix"/"path", "always": True} fails every matching request instead, until it's removed.
+        # "answer": "truncated" or "garbled" gives a 200 that's cut short, or isn't JSON, instead of the 500.
         for f in STATE.get("faults", []):
             if f["method"] == method and (path == f["path"] if "path" in f else path.startswith(f["prefix"])):
-                if f["skip"]:
+                if f.get("skip"):
                     f["skip"] -= 1
                     break
-                STATE["faults"].remove(f)
+                if not f.get("always"):
+                    STATE["faults"].remove(f)
+                if f.get("answer"):
+                    return broken_answer(self, f["answer"])
                 return self.send(500, {"errorMessages": ["injected failure"]})
         try:
             return self.handle_route(method, path, q, body)
@@ -144,7 +158,8 @@ class H(BaseHTTPRequestHandler):
             else:
                 top = matcher(jql)
                 ok = lambda v: not v.get("parent") and top(v)
-            keys = [k for k, v in I.items() if "factory" in v["labels"] and ok(v)]
+            # STATE["unlisted"]: keys the search leaves out, as the factory's 200-issue limit would.
+            keys = [k for k, v in I.items() if "factory" in v["labels"] and ok(v) and k not in STATE.get("unlisted", [])]
             return self.send(200, {"issues": [{"key": k, "fields": {"summary": I[k]["summary"], "status": {"name": I[k]["status"]}}}
                                               for k in keys], "isLast": True})
         if path == "/rest/api/3/issue" and method == "POST":

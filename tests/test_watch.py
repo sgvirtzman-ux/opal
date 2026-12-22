@@ -297,8 +297,9 @@ check("startable after peek: the files job moves to delivered",
 # closed?: a running job whose issue was closed.
 gh_edit(lambda st: st["issues"]["52"].update(state="CLOSED"))
 p = gq("queue", "--peek")
-check("peek: a running job whose issue closed is `closed? ... issue is closed or no longer labeled factory`",
-      p.returncode == 0 and p.stdout == f"closed?\t52\t{jb}\tspec\tissue is closed or no longer labeled factory\n",
+check("peek: a running job whose issue closed is `closed? ... ticket closed; parks at its next stage boundary, ...`",
+      p.returncode == 0 and p.stdout == f"closed?\t52\t{jb}\tspec\tticket closed; parks at its next stage boundary, "
+                                        "or when the next /factory run starts\n",
       (p.stdout, p.stderr))
 s = gq("queue", "--startable")
 check("startable after peek: no row for it, and its stage is unchanged",

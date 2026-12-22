@@ -11,7 +11,8 @@
    wants changes, files and code-and-files jobs, a reopened ticket, an issue
    split across repos, a stage the page doesn't know, each of the five ways a
    job comes to need a human and each way out of that (feedback, a reject, a
-   person's merge), a git-mode hand-off, a spec held for a person's decision.
+   person's merge), a git-mode hand-off, a spec held for a person's decision,
+   a job parked while its ticket is out of the queue.
    They play in turn, in a workspace of three repos, each job starting once
    the one before is a third of the way through its work.
 
@@ -154,10 +155,10 @@
       } else if (step.stage === 'build') {
         // Back from a person with feedback: `job feedback` allows max_rounds more.
         if (j > 0 && (steps[j - 1].stage === 'needs-human' || steps[j - 1].stage === 'handoff')) limit = round + D.config.max_rounds
-        // Back at the bench after a failed gate or a reviewer's CHANGES: a new round.
-        if (j === 0 || steps[j - 1].stage !== 'build') { round++; built = false; blocked = false }
+        // Back at the bench after a failed gate or a reviewer's CHANGES: a new round. Back from being parked: the same one.
+        if (j === 0 || !['build', 'parked'].includes(steps[j - 1].stage)) { round++; built = false; blocked = false }
         rounds[round - 1] = { gate: 'pending', reviews: {} }
-        if (into > 0.95) { built = !step.blocked; blocked = step.blocked === true }
+        if (into > 0.95 && steps[j + 1].stage !== 'parked') { built = !step.blocked; blocked = step.blocked === true }
       } else if (step.stage === 'gate') {
         if (into > 0.6) rounds[round - 1].gate = step.gate || 'PASS'
       } else if (step.stage === 'review') {
@@ -204,6 +205,7 @@
       pr: gated && s.deliverable !== 'files' && !s.git ? 201 + s.k : null, pr_url: null,
       branch: `factory/${s.id}`, repo: s.repo, worktree: null,
       stage, round, round_limit: limit,
+      ...(stage === 'parked' ? { parked: { stage: steps[i - 1].stage, reason: steps[i].reason, at: stamp(s.start + s.begins[i]) } } : {}),
       // `job sync` copies intake.md in when the job moves on, not before.
       intake: synced ? { decision: synced, rescoped: s.rescoped, risk: s.risk, repo: s.repo, surfaces: s.surfaces } : null,
       agents: accepted ? { reviewers: s.reviewers, ...(s.advisory.length ? { advisory: s.advisory } : {}) } : null,
@@ -266,6 +268,8 @@
     if (!built.files.has(key)) return
     const job = JSON.parse(built.files.get(key))
     job.stage = stage
+    if (stage === 'parked') job.parked = { stage: 'build', reason: 'label removed', at: stamp(seconds) }
+    else delete job.parked
     job.ended = TERMINAL.has(stage) ? job.ended || stamp(seconds) : null
     if (!ROUNDLESS.has(stage) && !job.round) job.round = 1
     if (!job.intake) job.intake = { decision: 'ACCEPT', rescoped: false, risk: 'low', repo: job.repo, surfaces: [] }

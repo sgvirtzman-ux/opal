@@ -42,6 +42,40 @@ def _run(cmd, cwd, check=True):
     return res
 
 
+def _discard_pushed(job, repo, base):
+    """Delete the branch of a rejected job that stopped before the factory recorded its push: the builder
+    pushes, and the PR or `pushed_head` comes only with the move to the gate. Only while origin's branch is
+    at a commit of this job's own: one in its local branch and not on the base, and only when git could tell
+    both. The delete is held to that commit, so a push that lands meanwhile keeps the branch. Returns None,
+    or why the branch was left."""
+    if not job["round"]:
+        return None  # never built, so nothing was pushed
+    branch, ref = job["branch"], f"refs/heads/{job['branch']}"
+
+    def git(*args):
+        return _run(["git", *args], repo, check=False)
+
+    found = git("ls-remote", "origin", ref)
+    if found.returncode != 0:
+        return f"couldn't look for {branch} on origin: {(found.stderr or found.stdout).strip()}"
+    if not found.stdout.strip():
+        return None
+    head = found.stdout.split()[0]
+    at = f"{branch} on origin was left: it's at {head[:7]}, which"
+    # --is-ancestor exits 0 for yes, 1 for no, and anything else (128: no such ref or commit) for can't tell.
+    if git("merge-base", "--is-ancestor", head, ref).returncode != 0:
+        return f"{at} isn't known to be a commit of this job's own"
+    on_base = git("merge-base", "--is-ancestor", head, f"refs/remotes/origin/{base}")
+    if on_base.returncode == 0:
+        return f"{at} is on {base}, so it isn't a commit of this job's own"
+    if on_base.returncode != 1:
+        return f"{at} couldn't be checked against {base}: {(on_base.stderr or on_base.stdout).strip()}"
+    gone = git("push", f"--force-with-lease={ref}:{head}", "origin", f":{ref}")
+    if gone.returncode != 0:
+        return f"{branch} on origin was left: {(gone.stderr or gone.stdout).strip()}"
+    return None
+
+
 class GitHub:
     kind = "github"
 
@@ -109,9 +143,12 @@ class GitHub:
             raise HostError(f"GitHub's answer about PR #{job['pr']} can't be read: {out.strip()[:300]}")
 
     def discard(self, job):
-        if job.get("pr"):
-            self._gh("pr", "close", str(job["pr"]))
-            _run(["git", "push", "origin", "--delete", job["branch"]], self.repo, check=False)
+        """Close a rejected job's PR and delete its branch. Returns None, or why the branch was left."""
+        if not job.get("pr"):
+            return _discard_pushed(job, self.repo, self.base)
+        self._gh("pr", "close", str(job["pr"]))
+        _run(["git", "push", "origin", "--delete", job["branch"]], self.repo, check=False)
+        return None
 
     def merged_how(self, job):
         return f"Merged in [PR #{job['pr']}]({job['pr_url']})."
@@ -166,8 +203,11 @@ class Git:
         raise HostError("in git mode the team merges; the factory hands the branch over")
 
     def discard(self, job):
-        if job.get("pushed_head"):
-            _run(["git", "push", "origin", "--delete", job["branch"]], self.repo, check=False)
+        """Delete a rejected job's branch. Returns None, or why it was left."""
+        if not job.get("pushed_head"):
+            return _discard_pushed(job, self.repo, self.base)
+        _run(["git", "push", "origin", "--delete", job["branch"]], self.repo, check=False)
+        return None
 
     def create_pr_link(self, job):
         if not self.pr_url:

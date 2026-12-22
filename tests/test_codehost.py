@@ -655,7 +655,7 @@ check("merged by hand while held: merged, and the label comes off", h.state(j46)
       and NEEDS_DECISION not in hissue(46)["labels"], (h.state(j46)["stage"], hissue(46)["labels"], r.stderr))
 r1, r2 = h.job("feedback", j43, stdin="x\n", ok=False), h.job("reject", j43, stdin="x\n", ok=False)
 check("feedback and reject name needs-decision among the stages they take",
-      "not needs-decision, needs-human or handoff" in r1.stderr and "not needs-info, needs-decision, needs-human or handoff" in r2.stderr,
+      "not needs-decision, needs-human or handoff" in r1.stderr and "not needs-info, needs-decision, needs-human, handoff or parked" in r2.stderr,
       (r1.stderr, r2.stderr))
 
 # ---- The hold off (the default): a flagged spec builds as it always did.
@@ -681,6 +681,6 @@ check("a non-boolean spec_hold: both moves out of spec fail with one line naming
 r = h.job("--help")
 check("usage lists approve-spec, spec-approval, and feedback for needs-decision",
       "job approve-spec <job>" in r.stdout and "job spec-approval <job>" in r.stdout and "job advance <job> needs-decision" in r.stdout
-      and "needs-decision → spec" in r.stdout and "needs-info, needs-decision, needs-human or handoff → rejected" in r.stdout, r.stdout)
+      and "needs-decision → spec" in r.stdout and "needs-info, needs-decision, needs-human, handoff or parked → rejected" in r.stdout, r.stdout)
 
 check.finish()

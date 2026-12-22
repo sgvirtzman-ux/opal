@@ -118,7 +118,12 @@ One Claude Code session orchestrates every job, `concurrency` at a time
 
 You approve by merging the PR on GitHub. To change an escalated PR, tell the
 factory what you want with `/factory`. To drop a job that waits on you or on
-its author, tell the factory to reject it.
+its author, or that is parked, tell the factory to reject it.
+
+Close a ticket or take its `factory` label off while its job runs, and the job
+is parked before its next step: it keeps its branch, PR and files but frees its
+slot. Reopen or relabel the ticket and `/factory run` picks the job up where it
+stopped.
 
 With `spec_hold` on in `factory/config.json` (it is off by default), a spec
 that lists product or business decisions stops before anything is built: the

@@ -50,7 +50,7 @@ approver (opus*)   → APPROVE: sync origin/main, gate, then gh pr merge (github
 
 `stage` in `job.json` is one of `intake`, `needs-info`, `spec`,
 `needs-decision`, `build`, `gate`, `review`, `approve`, `merging`,
-`needs-human`, `handoff`, `merged`, `delivered`, `rejected`.
+`needs-human`, `handoff`, `parked`, `merged`, `delivered`, `rejected`.
 The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
 
 ## Decisions
@@ -163,7 +163,9 @@ again is a deliberate second try, and the new job's notes send intake to the
 rejected job's reasons and findings. Labeling it again without a new reopen
 doesn't restart it, including when the rejection itself moved the ticket back
 to `reopened_status`: the job records that move (`put_back`) so it isn't
-mistaken for QA's. Before a job is finished, a reopen is feedback on the same
+mistaken for QA's. A parked job that resumes after its ticket was reopened
+records that reopen there too, since it's what brought the job back, not new
+work. Before a job is finished, a reopen is feedback on the same
 job instead (`job feedback --from-issue`): its branch is still open. The
 one muddy case is git mode's squash merge, which git can't see: a handed-off
 job's ticket can be merged, tested and reopened while the factory still
@@ -350,17 +352,17 @@ ready for you: merge it to approve. In git mode every finished job is a branch
 for your team's PR. Either way, tell the factory what to change with
 `/factory <anything>`: your words go to the builder as `feedback-<k>.md` and
 the job runs another round. To drop a job that waits on you or on its author,
-tell the factory to reject it: the reason goes on the issue, its PR closes or
-its branch is deleted, and the job moves to Done.
+or that is parked, tell the factory to reject it: the reason goes on the
+issue, its PR closes or its branch is deleted, and the job moves to Done.
 
 **A product decision can stop a job before it's built, if you ask for that.**
 The approver escalates a change that rests on a product or business decision,
 but only after the build, the gate and the reviews are paid for. `spec_hold`
 in `config.json` moves that question to before the build. It is off by
 default, and then nothing changes. With it on, a spec that lists such
-decisions under `## Decisions needed` parks in `needs-decision`: the
+decisions under `## Decisions needed` waits in `needs-decision`: the
 decisions go on the ticket, the issue is labeled `factory:needs-decision`, no
-round starts and the job holds no slot. Only product decisions park a job.
+round starts and the job holds no slot. Only product decisions hold a job there.
 The spec writer's routine technical calls stay under `## Assumptions`, and a
 spec without the section goes straight to the builder, so the hold costs
 nothing on ordinary work. You answer through `/factory`: approve the spec, or
@@ -377,6 +379,28 @@ approver's to escalate.
 **State is files, so runs resume.** Every fact the orchestrator needs is in
 `factory/jobs/`. If the session dies or compacts, a fresh `/factory run` reads
 the queue and resumes every job from its stage.
+
+**A job whose ticket leaves the queue is parked.** Closing a ticket or taking
+its `factory` label off mid-job says "not now", but not whether the work
+should be thrown away. So the job moves to `parked`: it gives up its slot and
+keeps everything else (round, reviews, PR, branch, worktree, files), and
+`parked` in `job.json` records the stage it stopped in, why (`ticket closed`
+or `label removed`) and when. Once the ticket is open and labeled again it goes
+back to that stage, through the same slot check as any other start; dropping it
+is a person's call, with `job reject`. Two rules keep this safe:
+
+- **Absence from the queue listing isn't proof.** The listing stops at 200
+  tickets, and on Jira and Linear a person can move a ticket to a status it
+  doesn't cover. So the factory reads the ticket itself, and only a ticket seen
+  closed or unlabeled parks a job. One that can't be read changes nothing but
+  a warning, and work that is already merged ends in `merged`, since the merge
+  is often what closed the ticket.
+- **A slot is freed only when no agent is on the job.** The scripts can't see
+  agents. `job advance` and `job merge` run between an agent's steps, so they
+  check there and park the job instead of moving it. A job whose session died
+  reaches no boundary, so `/factory run` starts with `job queue --park`, which
+  the orchestrator runs only while it has no agent running. Every other queue
+  read reports the job and leaves it.
 
 **Cost is measured per job.** Claude Code writes each subagent's transcript,
 with model and token counts per message, to
@@ -424,6 +448,7 @@ event, after the new `job.json` is in place: `created`, `baseline`, `gate`,
 `gate-failed`, `rounds-exhausted`, `off-gated-commit`, `reviewer-failed`,
 `approver`, `merge-failed`); one back to `build` after feedback, or back to
 `spec` for a held spec, names the `feedback` file;
+one to `parked` has its `reason` (`ticket closed` or `label removed`);
 `merged` or `delivered` marked by hand has `manual: true`. Lines hold ids,
 fixed values, numbers, the issue title and the PR URL, never free text. A
 failed append only warns, and the move is saved all the same. To read it:

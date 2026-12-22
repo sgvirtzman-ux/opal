@@ -16,6 +16,8 @@
   }
 
   // The shortest legal walk between two stages, or null when there is none.
+  // Never by way of `parked`: any stage can go there and back, so a job that
+  // only skipped some stages between two polls would seem to have been parked.
   function stagePath(from, to) {
     if (from === to || TERMINAL.has(from)) return null
     const came = new Map([[from, null]])
@@ -28,7 +30,7 @@
         return path
       }
       for (const next of nextStages(stage)) {
-        if (!came.has(next)) { came.set(next, stage); todo.push(next) }
+        if (!came.has(next) && (next !== 'parked' || to === 'parked')) { came.set(next, stage); todo.push(next) }
       }
     }
     return null

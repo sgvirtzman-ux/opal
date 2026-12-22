@@ -117,7 +117,7 @@ check("reference.json isn't JSON: UPDATE: UNKNOWN, exit 0", code == 0 and one_li
 
 # 6. A job mid-stage blocks the update; one waiting on a person doesn't.
 jobs = inst / "factory/jobs"
-for jid, stage in [("001-mid", "build"), ("002-waits", "needs-human")]:
+for jid, stage in [("001-mid", "build"), ("002-waits", "needs-human"), ("003-shelf", "parked")]:
     (jobs / jid).mkdir()
     (jobs / jid / "job.json").write_text(json.dumps({"id": jid, "stage": stage}), encoding="utf-8")
 code, out, err = run(inst)
@@ -126,9 +126,10 @@ check("a job mid-stage: UPDATE: BLOCKED ... job <id> is in build",
       (code, out, err))
 shutil.rmtree(jobs / "001-mid")
 code, out, err = run(inst)
-check("a job in needs-human doesn't block: UPDATE: AVAILABLE", code == 0 and out.startswith("UPDATE: AVAILABLE "),
+check("a job in needs-human and a parked one don't block: UPDATE: AVAILABLE", code == 0 and out.startswith("UPDATE: AVAILABLE "),
       (code, out, err))
 shutil.rmtree(jobs / "002-waits")
+shutil.rmtree(jobs / "003-shelf")
 
 # 7. Uncommitted changes in a single-repo install block it.
 (inst / "stray.txt").write_text("not committed", encoding="utf-8")
