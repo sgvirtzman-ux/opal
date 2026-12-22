@@ -4,7 +4,7 @@ work and goes back to the stage it was parked from once the ticket is back. The 
 starts a run (`job queue --park`), the resume through the slot check, a ticket the listing leaves out, a
 ticket that can't be read, and a reject. Then once each: merges that win over parking, `job merge`, the
 watcher, and a job tracked on a sub-task."""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, minimal_path, workdir
@@ -92,13 +92,14 @@ class Linear:
     name, ids = "linear", ("ENG-51", "ENG-52", "ENG-53")
     env = {"LINEAR_API_KEY": fl.KEY, "PATH": minimal_path(), **NO_PROXY}
 
-    def __init__(self):
-        self.srv = fl.serve()
+    def __init__(self, **tracker):
+        self.srv, self.tracker = fl.serve(), tracker
         self.I = fl.STATE["issues"]
 
     def config(self, cfg):
         cfg["tracker"] = {"type": "linear", "team": "ENG", "api_url": f"http://127.0.0.1:{self.srv.server_port}/graphql",
-                          "ready_status": "Todo", "start_status": "In Progress", "merged_status": "In Review"}
+                          "ready_status": "Todo", "start_status": "In Progress", "merged_status": "In Review",
+                          **self.tracker}
         cfg["codehost"] = {"type": "git"}
 
     def add(self, n, title): fl.add_issue(n, title)
@@ -400,6 +401,12 @@ set_pr(j, state="MERGED")
 q("queue", "--startable")
 check("a parked job whose PR is merged by hand ends in merged, with no parked key", parked == "parked" and f.state(j)["stage"] == "merged"
       and "parked" not in f.state(j), (parked, f.state(j)))
+g.add("72", "Not approved yet")
+j = to_build(f, "72", "m9.txt"); g.close("72")
+before, r = f.state(j), q("merge", j)
+check("job merge on a withdrawn job that isn't in approve or merging is refused, not parked", r.returncode != 0
+      and "is in build, not approve or merging" in r.stderr and f.state(j) == before, (r.stdout, r.stderr))
+g.reopen("72")
 r1, r2 = q("queue", "--park", "extra"), q("queue", "--park", "--peek")
 check("queue --park takes no other argument, and --help lists it", all(r.returncode and "bad arguments" in r.stderr for r in (r1, r2))
       and "\n  job queue --park " in f.job("--help").stdout)
@@ -432,6 +439,40 @@ g.reopen("71")
 r = watch()
 check("a parked job whose ticket is back wakes it with a resume row", r.returncode == 0
       and r.stdout == f"resume\t71\t{j}\tparked\teligible again: resumes from build\n", (r.stdout, r.stderr))
+
+# ================= The reopen that brings a ticket back isn't new work ==================
+print("--- resumed by a reopen into reopened_status, then merged")
+for t, move, merged_status in ((Jira(reopened_status="Reopened"), fj.move, "QA Ready"), (Linear(reopened_status="Reopened"), fl.move, "In Review")):
+    f = factory(t, concurrency=5, name=f"park-reopen-{t.name}")
+    q = lambda *a, **k: f.job(*a, ok=False, **k)
+    n = t.ids[0]
+    t.add(n, "Closed and reopened")
+    status = lambda: t.I[n].get("status") or t.I[n].get("state")
+    j = to_build(f, n, "r1.txt")
+    before = f.state(j)
+    move(n, "Done")
+    q("advance", j, "gate")
+    parked = f.state(j)["stage"]
+    move(n, "Reopened")
+    r = q("advance", j, "build")
+    st = f.state(j)
+    check(f"{t.name}: the resume records the reopen as handled, and changes nothing else", parked == "parked" and st.get("put_back", {}).get("at")
+          and {k: v for k, v in st.items() if k != "put_back"} == before, (r.stdout, r.stderr, st))
+    q("advance", j, "gate"); gate(f, j); q("advance", j, "review"); f.pass_reviews(j); q("sync", j); q("advance", j, "approve")
+    (f.dir(j) / "decision.md").write_text("APPROVE\n\n## Summary\n- ok\n\n## Why\nGood.\n", encoding="utf-8")
+    q("merge", j)
+    branch = f.state(j)["branch"]
+    p = q("queue")
+    check(f"{t.name}: handed off, it has the ordinary row, not the reopened one",
+          f"wait\t{n}\t{j}\thandoff\topen a PR from {branch} and merge it, or give feedback" in lines(p), p.stdout)
+    f.team_merge(branch, "no-ff")
+    p = q("queue")
+    check(f"{t.name}: merged, the ticket moves to {merged_status} and nothing is new", f.state(j)["stage"] == "merged"
+          and status() == merged_status and "new\t" not in p.stdout + q("queue").stdout, (p.stdout, p.stderr, status()))
+    time.sleep(1)
+    move(n, "Reopened")
+    check(f"{t.name}: a later reopen is still a new job", f"new\t{n}\t-\t-\treopened after {j} was merged" in q("queue").stdout, q("queue").stdout)
+    t.stop()
 
 # ================= Git mode, merged by hand; and a sub-task (Jira) ==================
 print("--- Jira: a branch merged by hand, and a job tracked on a sub-task")

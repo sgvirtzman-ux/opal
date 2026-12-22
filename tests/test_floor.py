@@ -743,6 +743,9 @@ const put = (io, id, stage, extra) => { io.files['jobs/' + id + '/job.json'] = j
   check('it rests at the Receiving Dock, apart from the job at intake and the one with a question, with nobody working on it',
     spots.every((p) => p.district === 'receiving') && spots[0].station === 'parked' && [1, 2].every((i) => Math.hypot(spots[0].x - spots[i].x, spots[0].y - spots[i].y) > 1)
     && !dock.crew.some((c) => c.job === '001-k') && dock.alarm.calm, spots)
+  io = folder({ 'config.json': '{}' }); for (const id of ['001-k', '002-k', '003-k']) put(io, id, 'parked', { round: 1, parked: PARKED('build') })
+  const row = [...OW.state.place((await io.store.poll()).snapshot, null).products].sort((a, b) => a.x - b.x)
+  check('three parked jobs stand in one row, a tile or more apart', row.length === 3 && row.every((p) => p.y === row[0].y) && row[1].x - row[0].x >= 1 && row[2].x - row[1].x >= 1, row)
   check('a parked job whose record can\'t be read is still shown, with no hint', r.snapshot.jobs[3].flag === 'parked' && same(r.snapshot.jobs[3].hint, []) && dock.byId.get('004-k').station === 'parked', r.snapshot.jobs[3])
   io = folder({ 'config.json': '{}', 'jobs/001-k/decision.md': 'APPROVE\n' }); put(io, '001-k', 'merging', { round: 1 }); await io.store.poll()
   const around = []
