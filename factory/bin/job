@@ -36,9 +36,25 @@ Usage:
   job queue --peek               --startable's rows without its moves or job locks: `merged?` or `closed?`
                                  for each job it would move or whose ticket was closed or unlabeled, then the same
                                  `new` and `resume` rows; changes nothing
-  job watch [--ignore <ids>]     `queue --peek` every queue_poll_seconds, run in the background: exits 0
+  job watch [--idle] [--ignore <ids>]
+                                 `queue --peek` every queue_poll_seconds, run in the background: exits 0
                                  printing its rows whose issue isn't in --ignore (ids, commas), or
-                                 `WATCH: IDLE` after queue_watch_max_seconds; exits 1 after 3 failed polls
+                                 `WATCH: IDLE` after queue_watch_max_seconds; exits 1 after 3 failed polls.
+                                 With --idle (watch mode, nothing running) it runs for
+                                 queue_idle_watch_max_seconds and keeps going through failed polls, exiting 1
+                                 at the end if the latest 3 or more all failed. While this session holds the
+                                 lease it refreshes the heartbeat, and exits 3 when the lease is lost
+  job lease                      who holds the factory's lease (factory/jobs/lease.json): `LEASE: FREE`,
+                                 `LEASE: HELD` or `LEASE: STALE`, then its fields; changes nothing
+  job lease take [--watch | --no-watch]
+                                 take the lease for this Claude Code session (CLAUDE_CODE_SESSION_ID), or
+                                 refresh it; refused while another session's is fresh, and taken over once
+                                 its last heartbeat is more than 20 minutes old. The flag sets watch mode;
+                                 without one config.json idle_watch_enabled does. While another session
+                                 holds a fresh lease, create, advance, merge, feedback and approve-spec
+                                 are refused
+  job lease watcher <task-id>    record the background task id of the run's `job watch` in the lease
+  job lease release              give this session's lease up
   job create <issue>             new job for an open `factory` issue; prints the job id. An issue
                                  whose job finished (merged, delivered or rejected) and that was
                                  reopened since gets a new job, linked to the old one. A reopened
@@ -99,9 +115,11 @@ Usage:
 id means its latest job: a reopened issue has one job per time it was built.
 """
 
+import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -186,9 +204,9 @@ class Refused(Exception):
     pass
 
 
-def die(msg):
+def die(msg, code=1):
     print(f"job: {msg}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(code)
 
 
 def now():
@@ -320,24 +338,140 @@ def load(job_id):
     return json.loads(text)
 
 
+def until_allowed(change):
+    """Replace or remove a file. On Windows that fails while another process has the file open, as `job queue
+    --peek` and the dashboard have job.json for a moment without a lock: try again for a while."""
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            return change()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def save(job):
     path = job_dir(job["id"]) / "job.json"
     tmp = path.with_suffix(".tmp")
     text = json.dumps(job, indent=2) + "\n"
     tmp.write_text(text, encoding="utf-8")
-    # On Windows the replace fails while another process has job.json open, as `job queue --peek` and
-    # the dashboard do for a moment without a lock: try again for a while.
-    deadline = time.monotonic() + 2
-    while True:
-        try:
-            tmp.replace(path)
-            break
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.05)
+    until_allowed(lambda: tmp.replace(path))
     log_events(job)
     _on_disk[job["id"]] = json.loads(text)
+
+
+# ---- The lease: factory/jobs/lease.json ------------------------------------
+#
+# One Claude Code session runs the factory at a time: the one whose id is the
+# lease's `holder`. The orchestrator has no process of its own that lives as
+# long as the run, so there is no pid to check. A heartbeat says the run is
+# alive instead: the session's `job` commands and its `job watch` refresh it,
+# and without one for LEASE_STALE_SECONDS another session may take over.
+
+LEASE = JOBS / "lease.json"
+LEASE_FIELDS = ("holder", "host", "started", "heartbeat", "watch", "watcher", "ignore")
+LEASE_STALE_SECONDS = 20 * 60
+LEASE_BEAT_SECONDS = 60  # how often `job watch` refreshes it, at the least
+# The commands that start or move work: only the lease's holder runs them while its lease is fresh.
+LEASE_GUARDED = {"create", "advance", "merge", "feedback", "approve-spec"}
+
+
+def session_id():
+    """This Claude Code session's id, the same in its subagents; empty in a person's terminal."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+
+
+def require_session():
+    sid = session_id()
+    require(sid, "CLAUDE_CODE_SESSION_ID isn't set: the lease belongs to a Claude Code session, so take, watcher and "
+                 "release only work in one")
+    return sid
+
+
+@contextlib.contextmanager
+def lease_lock():
+    """Held for one read and write of the lease, never longer."""
+    JOBS.mkdir(parents=True, exist_ok=True)
+    with open(JOBS / "lease.lock", "w", encoding="utf-8") as f:
+        lock_file(f)
+        yield
+
+
+def heartbeat_age(lease):
+    """Seconds since the lease's last heartbeat."""
+    beat = datetime.fromisoformat(lease["heartbeat"].replace("Z", "+00:00"))
+    return (datetime.now(timezone.utc) - beat).total_seconds()
+
+
+def stale(lease):
+    return heartbeat_age(lease) > LEASE_STALE_SECONDS
+
+
+def read_lease():
+    """The lease, or None when there is none. A read that fails is tried again for about a second, as in
+    read_job(); a file that still isn't a lease is refused, never taken for a free one."""
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            lease = json.loads(LEASE.read_text(encoding="utf-8"))
+            missing = [k for k in LEASE_FIELDS if k not in lease]
+            if missing:
+                raise ValueError(f"no {', '.join(missing)}")
+            heartbeat_age(lease)
+            return lease
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            error = e
+        if time.monotonic() >= deadline:
+            raise Refused(f"can't read the lease in {posix(LEASE)}: {error}. If no /factory run is working, delete "
+                          "that file")
+        time.sleep(0.05)
+
+
+def write_lease(lease):
+    tmp = LEASE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(lease, indent=2) + "\n", encoding="utf-8")
+    until_allowed(lambda: tmp.replace(LEASE))
+
+
+def lease_holder(lease):
+    age = int(heartbeat_age(lease))
+    ago = f"{age // 60} minutes" if age >= 120 else f"{age} seconds"
+    return (f"session {lease['holder']} on {lease['host']} holds the factory's lease (started {lease['started']}, last "
+            f"heartbeat {ago} ago; a lease goes stale {LEASE_STALE_SECONDS // 60} minutes after its last heartbeat)")
+
+
+def refresh_lease(sid, **fields):
+    """Refresh the heartbeat, and set fields, if session sid holds the lease; another session's is left alone.
+    Returns the lease as it is now, or None when there is none."""
+    if not LEASE.exists():
+        return None
+    with lease_lock():
+        lease = read_lease()
+        if lease and lease["holder"] == sid:
+            lease.update(fields, heartbeat=now())
+            write_lease(lease)
+        return lease
+
+
+def heartbeat():
+    """Refresh this session's lease before a command does its work. A failure is only a warning."""
+    sid = session_id()
+    if sid:
+        try:
+            refresh_lease(sid)
+        except (Refused, OSError) as e:
+            print(f"job: warning: the lease's heartbeat wasn't refreshed: {e}", file=sys.stderr)
+
+
+def require_lease_not_elsewhere():
+    """Refuse while another session holds a fresh lease: this one may have lost it (a laptop that slept)."""
+    sid = session_id()
+    lease = read_lease() if sid else None
+    require(lease is None or lease["holder"] == sid or stale(lease),
+            lease and f"{lease_holder(lease)}; give the request there")
 
 
 # ---- Event log: factory/jobs/<job-id>/events.jsonl -------------------------
@@ -2035,18 +2169,36 @@ def cmd_queue(startable=False, peek=False, park_withdrawn=False):
         out(row)
 
 
-def cmd_watch(ignore):
-    """Run `job queue --peek` every queue_poll_seconds until it prints a row whose issue isn't in
-    ignore (print those rows), queue_watch_max_seconds pass (print `WATCH: IDLE`), or 3 polls in a row
-    fail (exit 1). Each poll is a fresh process, so no job lock or tracker state outlives it; this one
-    loads no job and calls no tracker or code host."""
+def poll_seconds():
     poll = CONFIG.get("queue_poll_seconds", 60)
     if isinstance(poll, bool) or not isinstance(poll, (int, float)) or not poll >= 30:
         die(f"config.json queue_poll_seconds must be a number of seconds, at least 30, not {json.dumps(poll)}")
-    most = CONFIG.get("queue_watch_max_seconds", 3000)
+    return poll
+
+
+def watch_max_seconds(idle):
+    name, default = ("queue_idle_watch_max_seconds", 6600) if idle else ("queue_watch_max_seconds", 3000)
+    most = CONFIG.get(name, default)
     if isinstance(most, bool) or not isinstance(most, (int, float)) or not 0 < most <= 6600:
-        die(f"config.json queue_watch_max_seconds must be a number of seconds, more than 0 and at most 6600, "
-            f"not {json.dumps(most)}")
+        die(f"config.json {name} must be a number of seconds, more than 0 and at most 6600, not {json.dumps(most)}")
+    return most
+
+
+def idle_watch_enabled():
+    enabled = CONFIG.get("idle_watch_enabled", False)
+    if not isinstance(enabled, bool):
+        die(f"config.json idle_watch_enabled must be true or false, not {json.dumps(enabled)}")
+    return enabled
+
+
+def cmd_watch(ignore, idle=False):
+    """Run `job queue --peek` every queue_poll_seconds until it prints a row whose issue isn't in
+    ignore (print those rows), queue_watch_max_seconds pass (print `WATCH: IDLE`), or 3 polls in a row
+    fail (exit 1). With idle, run for queue_idle_watch_max_seconds and go on through failed polls. Each
+    poll is a fresh process, so no job lock or tracker state outlives it; this one loads no job and calls
+    no tracker or code host. It keeps its session's lease fresh, and exits 3 once that lease is lost."""
+    poll = poll_seconds()
+    most = watch_max_seconds(idle)
     # Test only: the suites poll faster than the 30-second minimum. Real installs never set it.
     test_poll = os.environ.get("FACTORY_TEST_POLL_SECONDS")
     if test_poll:
@@ -2060,8 +2212,36 @@ def cmd_watch(ignore):
     start = time.monotonic()
     deadline, due, failed = start + most, start + poll, 0
     warned = set()
+    sid = session_id()
+    held = None  # whether this session held the lease as the watcher started; None until it could be read
+
+    def warn(line):  # once, not every poll
+        if line not in warned:
+            warned.add(line)
+            print(line, file=sys.stderr, flush=True)
+
+    def refresh():
+        nonlocal held
+        if not sid or held is False:
+            return
+        try:
+            lease = refresh_lease(sid, **({"ignore": sorted(ignored)} if held is None else {}))
+        except (Refused, OSError) as e:
+            warn(f"job: warning: watch: the lease's heartbeat wasn't refreshed: {e}")
+            return
+        mine = lease is not None and lease["holder"] == sid
+        if not mine and (held or lease and not stale(lease)):
+            die(f"watch: {lease_holder(lease) if lease else 'the lease this session held was released'}", code=3)
+        held = mine
+
+    def wait_until(when):
+        while time.monotonic() < when:
+            time.sleep(max(0, min(when - time.monotonic(), poll, LEASE_BEAT_SECONDS)))
+            refresh()
+
+    refresh()
     while due < deadline:  # never start a poll after the deadline
-        time.sleep(max(0, due - time.monotonic()))
+        wait_until(due)
         try:
             # Through this Python: Windows can't run a script by its #! line.
             res = subprocess.run([sys.executable, str(BIN / "job"), "queue", "--peek"], capture_output=True,
@@ -2070,12 +2250,12 @@ def cmd_watch(ignore):
                 (res.stderr.strip().splitlines() or [f"exited {res.returncode} with nothing on stderr"])[-1])
         except subprocess.TimeoutExpired:
             error = "timed out"
+        refresh()
         if error is None:
             failed = 0
-            for line in res.stderr.splitlines():  # a ticket that couldn't be read, say: once, not every poll
-                if line.strip() and line not in warned:
-                    warned.add(line)
-                    print(line, file=sys.stderr, flush=True)
+            for line in res.stderr.splitlines():  # a ticket that couldn't be read, say
+                if line.strip():
+                    warn(line)
             rows = [line for line in res.stdout.splitlines()
                     if line.strip() and (line.split("\t") + [""])[1] not in ignored]
             if rows:
@@ -2083,12 +2263,75 @@ def cmd_watch(ignore):
                 return
         else:
             failed += 1
-            print(f"job: watch: poll failed ({failed} of 3): {error}", file=sys.stderr, flush=True)
-            if failed == 3:
+            if failed <= 3:
+                print(f"job: watch: poll failed{'' if idle else f' ({failed} of 3)'}: {error}", file=sys.stderr, flush=True)
+            if failed == 3 and not idle:
                 die(f"watch: 3 polls failed in a row: {error}")
         due = time.monotonic() + poll
-    time.sleep(max(0, deadline - time.monotonic()))
+    wait_until(deadline)
+    if failed >= 3:
+        die(f"watch: the last {failed} polls failed: {error}")
     print("WATCH: IDLE")
+
+
+def cmd_lease():
+    lease = read_lease()
+    if lease is None:
+        print("LEASE: FREE")
+        return
+    print("LEASE: STALE" if stale(lease) else "LEASE: HELD")
+    for field in LEASE_FIELDS:
+        value = lease[field]
+        if field == "ignore":
+            value = ",".join(value)  # as `job watch --ignore` takes it
+        elif not isinstance(value, str):
+            value = json.dumps(value)
+        print(f"{field}: {value}" + (" (this session)" if field == "holder" and value == session_id() else ""))
+
+
+def cmd_lease_take(watch):
+    """watch: the run's watch mode, or None for config.json idle_watch_enabled."""
+    sid = require_session()
+    # A bad watch setting stops the run here, before anything starts: the heartbeat depends on the watcher.
+    enabled = idle_watch_enabled()
+    poll_seconds()
+    watch_max_seconds(idle=False)
+    watch_max_seconds(idle=True)
+    watch = enabled if watch is None else watch
+    with lease_lock():
+        old = read_lease()
+        if old and old["holder"] == sid:
+            lease = dict(old, heartbeat=now(), watch=watch)
+        else:
+            require(old is None or stale(old), old and lease_holder(old))
+            t = now()
+            lease = {"holder": sid, "host": platform.node(), "started": t, "heartbeat": t, "watch": watch,
+                     "watcher": None, "ignore": []}
+        write_lease(lease)
+    if old and old["holder"] != sid:
+        print(f"job: warning: took over a stale lease: session {old['holder']} on {old['host']} last refreshed it at "
+              f"{old['heartbeat']}", file=sys.stderr)
+    print(f"LEASE: TAKEN watch={'on' if watch else 'off'}")
+
+
+def cmd_lease_watcher(task_id):
+    sid = require_session()
+    lease = refresh_lease(sid, watcher=task_id)
+    require(lease, "this session doesn't hold the lease: nobody does")
+    require(lease["holder"] == sid, lease_holder(lease))
+    print(f"LEASE: watcher {task_id}")
+
+
+def cmd_lease_release():
+    sid = require_session()
+    with lease_lock():
+        lease = read_lease()
+        if lease is None:
+            print("LEASE: FREE (there was no lease to release)")
+            return
+        require(lease["holder"] == sid, f"not released: {lease_holder(lease)}")
+        until_allowed(LEASE.unlink)
+    print("LEASE: RELEASED")
 
 
 def cmd_advance(job, stage, reviewer_failed=False):
@@ -2471,10 +2714,24 @@ def main(argv):
         return
     cmd, args = argv[0], argv[1:]
     try:
+        if cmd in LEASE_GUARDED:
+            require_lease_not_elsewhere()
+        # `lease` and `watch` see to the heartbeat themselves; --peek changes nothing.
+        if cmd not in {"lease", "watch"} and [cmd, *args] != ["queue", "--peek"]:
+            heartbeat()
         if cmd == "queue" and args in ([], ["--startable"], ["--peek"], ["--park"]):
             cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"], park_withdrawn=args == ["--park"])
-        elif cmd == "watch" and (not args or len(args) == 2 and args[0] == "--ignore"):
-            cmd_watch(args[1] if args else "")
+        elif cmd == "watch" and (args in ([], ["--idle"]) or args[-2:-1] == ["--ignore"]
+                                 and args[:-2] in ([], ["--idle"])):
+            cmd_watch(args[-1] if "--ignore" in args else "", idle=args[:1] == ["--idle"])
+        elif cmd == "lease" and not args:
+            cmd_lease()
+        elif cmd == "lease" and args in (["take"], ["take", "--watch"], ["take", "--no-watch"]):
+            cmd_lease_take(None if len(args) == 1 else args[1] == "--watch")
+        elif cmd == "lease" and len(args) == 2 and args[0] == "watcher" and args[1].strip():
+            cmd_lease_watcher(args[1].strip())
+        elif cmd == "lease" and args == ["release"]:
+            cmd_lease_release()
         elif cmd == "create" and len(args) == 1:
             cmd_create(args[0])
         elif cmd == "advance" and (len(args) == 2 or len(args) == 3 and args[2] == "--reviewer-failed"):
