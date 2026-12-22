@@ -79,8 +79,9 @@ def reopened_after(job, reopened):
     """The issue's reopen (an issue's `reopened`) if it is news to `job`, else None.
 
     News means it came after the job started, and isn't the reopen the job was
-    itself started for (job.json `reopened`) or the factory's own move back
-    into the reopened status when it rejected the job (`put_back`). The first
+    itself started for (job.json `reopened`), the factory's own move back
+    into the reopened status when it rejected the job, or the reopen that
+    brought a parked job's ticket back (both `put_back`). The first
     of those matters because job.json times are whole seconds: a job started in
     the same second as its reopen could otherwise read as older than it.
     """

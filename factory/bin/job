@@ -484,18 +484,27 @@ def require_slot(job_id):
 RESTORE = {"ticket closed": "reopen the ticket", "label removed": f"restore the `{LABELS['queue']}` label"}
 
 
-def withdrawal(job):
-    """Whether the job's queue ticket was taken out of the queue, from the ticket itself: a listing can
-    leave out a ticket that's open and labeled. Returns the reasons (RESTORE's keys; empty when the
-    ticket still belongs in the queue), or None, with a warning, when it can't be read."""
+def queue_ticket(job):
+    """The ticket the job was queued by, or None, with a warning, when it can't be read."""
     try:
-        issue = tracker().fetch(job["issue"])
+        return tracker().fetch(job["issue"])
     except (trackers.TrackerError, OSError) as e:  # OSError: a connection dropped or timed out mid-answer
         print(f"job: warning: {job['id']}: couldn't check that {issue_ref(job)} is still in the queue: "
               + " ".join(str(e).split()), file=sys.stderr)
         return None
+
+
+def withdrawn(issue):
+    """Why a ticket doesn't belong in the queue: RESTORE's keys, or empty when it's open and labeled."""
     return ([] if issue["open"] else ["ticket closed"]) + \
            ([] if LABELS["queue"] in issue["labels"] else ["label removed"])
+
+
+def withdrawal(job):
+    """Whether the job's ticket was taken out of the queue, from the ticket itself: a listing can leave
+    out a ticket that's open and labeled. Returns withdrawn()'s reasons, or None when it can't be read."""
+    issue = queue_ticket(job)
+    return None if issue is None else withdrawn(issue)
 
 
 def park(job, reason):
@@ -1311,11 +1320,16 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
 
     elif old == "parked":  # back to the stage it was parked from, as it was
         require_slot(job["id"])
-        gone = withdrawal(job)
-        require(gone is not None, f"{job['id']} stays parked: {issue_ref(job)} couldn't be read to see that it's back "
-                                  "in the queue; try again")
+        issue = queue_ticket(job)
+        require(issue, f"{job['id']} stays parked: {issue_ref(job)} couldn't be read to see that it's back "
+                       "in the queue; try again")
+        gone = withdrawn(issue)
         require(not gone, f"{job['id']} stays parked ({' and '.join(gone)}): "
                           f"{' and '.join(RESTORE[g] for g in gone)} first")
+        # The reopen that brought it back is this job's to finish, not a new job's.
+        back = trackers.reopened_after(job, issue["reopened"])
+        if back:
+            job["put_back"] = back
 
     elif old == "intake":
         want = {"needs-info": "NEEDS-INFO", "rejected": "REJECT", "spec": "ACCEPT"}[stage]
@@ -2042,7 +2056,7 @@ def cmd_advance(job, stage, reviewer_failed=False):
 
 
 def cmd_merge(job):
-    if park_at_boundary(job):
+    if job["stage"] in {"approve", "merging"} and park_at_boundary(job):
         return
     sync(job)
     if job["stage"] == "approve":
