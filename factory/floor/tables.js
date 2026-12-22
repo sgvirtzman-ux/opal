@@ -42,7 +42,7 @@
     "stages": [
       { "stage": "intake", "stand": 0.4, "column": "Intake", "district": "receiving", "live": true, "area": [0.16, 0.46, 0.6, 0.3] },
       { "stage": "needs-info", "stand": 0.5, "column": "Intake", "district": "receiving", "area": [0.1, 0.1, 0.44, 0.2] },
-      { "stage": "parked", "column": "Needs human", "district": "receiving", "area": [0.58, 0.1, 0.26, 0.24] },
+      { "stage": "parked", "column": "Needs human", "district": "receiving", "area": [0.56, 0.18, 0.42, 0.22] },
       { "stage": "spec", "stand": 0.5, "column": "Spec", "district": "blueprint", "live": true, "area": [0.2, 0.34, 0.6, 0.42] },
       { "stage": "needs-decision", "column": "Needs human", "district": "blueprint", "area": [0.08, 0.1, 0.38, 0.2] },
       { "stage": "build", "stand": 0.45, "column": "Build", "district": "forge", "live": true, "bays": true, "spacing": 3.2, "area": [0.1, 0.3, 0.84, 0.6],
