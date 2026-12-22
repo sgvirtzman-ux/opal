@@ -375,6 +375,21 @@ def rejected_before_the_gate(t):
     r = q("reject", j, stdin="No.\n")
     check(f"{t.name}: nothing on origin: rejected with no warning", r.returncode == 0 and not r.stderr, (r.stdout, r.stderr))
 
+    # git can say a commit isn't on the base only while it has the base's tracking ref: without it, nothing is deleted.
+    to_main = lambda j: f.git("push", "-q", "-f", "origin", f"main:refs/heads/{f.state(j)['branch']}")
+    for k, what, change, no_ref, why in (
+            (4, "the branch on origin is at a commit on main", to_main, False, "is on main, so it isn't a commit of this job's own"),
+            (5, "the same, with no origin/main ref here to tell", to_main, True, "couldn't be checked against main: "),
+            (6, "the job's own commit, with no origin/main ref here to tell", None, True, "couldn't be checked against main: ")):
+        j, branch = parked(f"{t.ids[0][:-1]}{k}", change)
+        head = f.origin_head(branch)
+        if no_ref:
+            f.git("update-ref", "-d", "refs/remotes/origin/main")
+        r = q("reject", j, stdin="No.\n")
+        check(f"{t.name}: {what}: the job is rejected, the branch survives and a warning says why", r.returncode == 0
+              and f.state(j)["stage"] == "rejected" and head and f.origin_head(branch) == head
+              and f"job: warning: {j}: {branch} on origin was left: it's at {head[:7]}, which {why}" in r.stderr, (r.stdout, r.stderr))
+
 
 for tracker in (GitHub, Jira, Linear):
     t = tracker()
