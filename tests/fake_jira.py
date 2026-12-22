@@ -111,12 +111,14 @@ class H(BaseHTTPRequestHandler):
         LOG.append((method, path, body))
         # STATE["faults"]: {"method", "prefix", "skip"} fails the request after
         # `skip` matching ones with a 500, once, to test the factory's recovery.
+        # {"method", "prefix"/"path", "always": True} fails every matching request instead, until it's removed.
         for f in STATE.get("faults", []):
             if f["method"] == method and (path == f["path"] if "path" in f else path.startswith(f["prefix"])):
-                if f["skip"]:
+                if f.get("skip"):
                     f["skip"] -= 1
                     break
-                STATE["faults"].remove(f)
+                if not f.get("always"):
+                    STATE["faults"].remove(f)
                 return self.send(500, {"errorMessages": ["injected failure"]})
         try:
             return self.handle_route(method, path, q, body)
@@ -144,7 +146,8 @@ class H(BaseHTTPRequestHandler):
             else:
                 top = matcher(jql)
                 ok = lambda v: not v.get("parent") and top(v)
-            keys = [k for k, v in I.items() if "factory" in v["labels"] and ok(v)]
+            # STATE["unlisted"]: keys the search leaves out, as the factory's 200-issue limit would.
+            keys = [k for k, v in I.items() if "factory" in v["labels"] and ok(v) and k not in STATE.get("unlisted", [])]
             return self.send(200, {"issues": [{"key": k, "fields": {"summary": I[k]["summary"], "status": {"name": I[k]["status"]}}}
                                               for k in keys], "isLast": True})
         if path == "/rest/api/3/issue" and method == "POST":

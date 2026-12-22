@@ -11,14 +11,18 @@ def flag(name):
 if args[:2] == ["api", "user"]:
     print("operator"); sys.exit(0)
 if args[:2] == ["issue", "view"]:
+    # Test only: state key "issue_view_fails" (a list of issue numbers) makes `gh issue view` fail for them.
+    if int(args[2]) in S.get("issue_view_fails", []):
+        print("fake gh: issue view\ntimed out", file=sys.stderr); sys.exit(1)
     i = S["issues"][args[2]]
     print(json.dumps({"number": int(args[2]), "title": i["title"], "body": i["body"], "author": {"login": i["author"]},
                       "labels": [{"name": l} for l in i["labels"]], "state": i["state"], "stateReason": i.get("stateReason"),
                       "url": f"https://github.com/o/r/issues/{args[2]}", "comments": i["comments"]})); sys.exit(0)
 if args[:2] == ["issue", "list"]:
     label = flag("--label")
+    # Test only: state key "unlisted" (a list of issue numbers) leaves them out, as the listing's limit would.
     print(json.dumps([{"number": int(n), "title": i["title"], "stateReason": i.get("stateReason")} for n, i in S["issues"].items()
-                      if label in i["labels"] and i["state"] == "OPEN"])); sys.exit(0)
+                      if label in i["labels"] and i["state"] == "OPEN" and int(n) not in S.get("unlisted", [])])); sys.exit(0)
 if args[:2] == ["issue", "close"]:
     i = S["issues"][args[2]]
     i["state"], i["stateReason"] = "CLOSED", "COMPLETED"

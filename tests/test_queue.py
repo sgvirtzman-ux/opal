@@ -167,7 +167,7 @@ s, p = both(gq)
 check("github: nothing to do prints nothing and exits 0", s.returncode == 0 and s.stdout == "", (s.returncode, s.stdout, s.stderr))
 check("github: ... while plain queue has resume, wait and skip rows",
       f"resume\t54\t{jc}\tintake" in p.stdout and f"wait\t58\t{jq3}\tmerging" in p.stdout
-      and f"skip\t51\t{ja}\tmerged" in p.stdout and f"skip\t53\t{jb}\tintake\tissue is closed" in p.stdout
+      and f"skip\t51\t{ja}\tmerged" in p.stdout and f"skip\t53\t{jb}\tintake\tticket closed; parks at its next stage boundary, or when the next /factory run starts" in p.stdout
       and "moved\t" not in p.stdout, p.stdout)
 
 # A sweep that fails part-way: A's PR merged by hand, then `gh` fails on B's (a later job) merged check.

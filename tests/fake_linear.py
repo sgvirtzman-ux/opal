@@ -105,7 +105,9 @@ def reset():
         "issues": {}, "next": 1, "relations": [], "uploads": {}, "attachments": [],
         "labels": {f"lbl-{n}": name for n, name in enumerate(DEFAULT_LABELS)},
         "workspace_labels": {"lbl-ws-bug": "Bug"},
-        "faults": [],      # [{"op": name, "skip": n}]: fail that operation once, after n matching calls
+        "faults": [],      # [{"op": name, "skip": n}]: fail that operation once, after n matching calls;
+                           # with "always": True, every time until it's removed; with "id", only for that issue
+        "unlisted": [],    # identifiers the queue leaves out, as the factory's 200-issue limit would
         "rate_limit": 0,   # answer the next n calls with HTTP 429 + RATELIMITED
         "upload_fail": 0,  # answer the next n uploads with HTTP 403
         "create_status": "Backlog",
@@ -252,7 +254,7 @@ def handle(op, v, port):
         chunk, info = page(issue["history"], v.get("after"), 2)
         return {"issue": {"history": {"nodes": chunk, "pageInfo": info}}}
     if op == "FactoryQueue":
-        keys = [k for k, i in I.items() if matches(k, i, v["filter"])]
+        keys = [k for k, i in I.items() if matches(k, i, v["filter"]) and k not in STATE["unlisted"]]
         chunk, info = page(keys, v.get("after"), 3)
         return {"issues": {"nodes": [{"identifier": k, "title": I[k]["title"], "state": {"name": I[k]["state"]}}
                                      for k in chunk], "pageInfo": info}}
@@ -378,11 +380,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, {"errors": [{"message": "Query too complex",
                                                "extensions": {"code": "INPUT_ERROR", "complexity": cost}}]})
         for f in STATE["faults"]:
-            if f["op"] == op:
-                if f["skip"]:
+            if f["op"] == op and f.get("id", v.get("id")) == v.get("id"):
+                if f.get("skip"):
                     f["skip"] -= 1
                     break
-                STATE["faults"].remove(f)
+                if not f.get("always"):
+                    STATE["faults"].remove(f)
                 return self.send(200, {"errors": [{"message": "injected failure"}], "data": None})
         try:
             return self.send(200, {"data": handle(op, v, self.server.server_port)})
