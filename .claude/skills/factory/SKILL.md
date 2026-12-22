@@ -165,8 +165,9 @@ lines, and nothing when there is nothing to do:
   each one in one line. When it moved to `merged` or `delivered`, stop any
   agents still running for that job.
 - `new`: run `factory/bin/job create <n>` and start the job at **intake**.
-- `resume`: a `needs-info` job whose author replied; start it as **Resuming**
-  says, unless you're already running it.
+- `resume`: a `needs-info` job whose author replied, or a `parked` job whose
+  ticket is back in the queue; start it as **Resuming** says, unless you're
+  already running it.
 
 It prints only as many `new` and `resume` lines as there are free slots. Don't
 run it after each reviewer's `job sync`: the move after the last reviewer
@@ -176,6 +177,17 @@ When `job queue --startable` exits non-zero, act on any `moved` lines it
 printed as above, tell the user the error it printed on stderr in one line,
 and carry on with the transition: the next `--startable` read runs the sweep
 again.
+
+**Parked jobs.** Before every move of a running job, `job advance` and `job
+merge` read its ticket. When it was closed or lost the `factory` label, they
+print `<id>: parked (round <N>): <reason>; resumes from <stage>` and exit 0:
+the move you asked for did not happen. Don't start the next step. Tell the
+user in one line that the job is parked and why, take its issue off the run's
+ignore list, and run `--startable` as after any transition: the slot it held
+is free. A parked job keeps its branch, worktree, PR and files, and is
+finished for this run unless it later shows as `resume`. A ticket that can't
+be read never parks a job: the move goes ahead with a warning, which you pass
+on to the user.
 
 **Watching the queue.** The `--startable` reads run only at transitions, and
 a step can take most of an hour. So whenever at least one agent is running and
@@ -194,12 +206,13 @@ there is something to do.
   `factory/bin/job queue --startable` and act on its lines as above: tell the
   user each `moved` line, stop the agents of a job moved to `merged` or
   `delivered`, run `job create` for `new` lines and start them at **intake**,
-  and start `resume` lines. For a `closed?` row about a running job (its issue
-  closed or left the queue), tell the user in one line that the job carries on
-  this run. Add to the run's ignore list the issue of every watcher row that
+  and start `resume` lines. For a `closed?` row about a running job (its
+  ticket was closed or lost the label), tell the user in one line that the job
+  parks at its next stage boundary; leave its agent running. Add to the run's ignore list the issue of every watcher row that
   `--startable` printed no `moved`, `new` or `resume` line for, and of every
   `new` line whose `job create` failed. Then start a new watcher and end your
-  turn.
+  turn. Pass any `job: warning:` line on its stderr on to the user: it couldn't
+  read a job's ticket.
 - **Exit 0 with `WATCH: IDLE`**: nothing turned up in
   `queue_watch_max_seconds`. Start a new watcher and end your turn with no
   status line, or a very short one.
@@ -228,7 +241,7 @@ decision:
   and the issue is left alone. Run `job header` again: it names the sub-task. Go to **spec**. If it prints a warning, pass it on to the user and carry on. If it
   refuses because `REPO` or `## Other repos` names a repo that's missing or
   isn't a configured repo, resume intake once with the refusal.
-- `NEEDS-INFO`: `factory/bin/job advance <id> needs-info`. The job parks until
+- `NEEDS-INFO`: `factory/bin/job advance <id> needs-info`. The job waits until
   the author replies.
 - `REJECT`: `factory/bin/job advance <id> rejected`.
 
@@ -352,7 +365,7 @@ CHANGES never send a job back or hold it from approval. Below, `<advisory>` is
   posts the decision on it and labels the issue `factory:needs-human`.
 
 A job is finished for this run when it reaches `merged`, `delivered`,
-`rejected`, `needs-info`, `needs-decision`, `needs-human` or `handoff`, or when `job merge`
+`rejected`, `needs-info`, `needs-decision`, `needs-human`, `handoff` or `parked`, or when `job merge`
 leaves it in `merging` with its PR submitted and waiting for GitHub to merge
 it.
 
@@ -438,14 +451,20 @@ read, the per-transition `--startable` reads included, and not after an update.
    URL, or says it's already running; tell the user the URL once. If it says
    the port is taken, tell the user how to change `dashboard_port` and carry
    on: the factory doesn't need the dashboard.
-1. Run `factory/bin/job queue`. Each line is `action  issue  job  stage  note`:
+1. Run `factory/bin/job queue --park`, or plain `factory/bin/job queue` when
+   this session has any agent running. `--park` also parks each running job
+   whose ticket was closed or lost the label, which frees its slot; the
+   scripts can't see agents, so only you know that none is working on one.
+   Each line is `action  issue  job  stage  note`:
    `resume` (pick it up from its stage), `new` (no job yet, or reopened after
    its job finished), `hold` (no free slot), `wait` (needs the author or you)
-   or `skip`. The script enforces
+   or `skip`. Tell the user about each `skip` line in stage `parked`. The
+   script enforces
    `concurrency`: every job in a running stage holds a slot, and only as many
-   `new` and replied `needs-info` lines as there are free slots come out as
-   `new` or `resume`; the rest are `hold`. `job create` and the
-   `needs-info → intake` move refuse when no slot is free.
+   `new`, replied `needs-info` and eligible `parked` lines as there are free
+   slots come out as `new` or `resume`; the rest are `hold`. `job create`, the
+   `needs-info → intake` move and a parked job's resume refuse when no slot is
+   free.
 2. Start every `resume` and `new` line, nothing else. Don't judge issues
    yourself: every new issue goes to intake, which decides whether it gets
    built. For a new issue, `factory/bin/job create <n>` prints the job id;
@@ -457,8 +476,9 @@ read, the per-transition `--startable` reads included, and not after an update.
    id if one is running. Then print `factory/bin/job summary <ids>`
    for the jobs this run touched, then list what waits on a human: PRs to
    review (merge one to approve it, or give feedback with `/factory`), specs
-   held for a decision (approve one or send it back with `/factory`) and
-   questions waiting on authors.
+   held for a decision (approve one or send it back with `/factory`),
+   questions waiting on authors, and parked jobs (reopen or relabel the ticket
+   to resume one, or reject it with `/factory`).
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
 stopped. For a `resume` job, run its stage's step again: `intake` and `spec`
@@ -470,6 +490,9 @@ the current round; `approve` respawns the approver; `merging` runs
 waiting for GitHub to merge it shows as `wait`, not `resume`: leave it, the
 queue finishes or escalates it. A `needs-info` job the author has answered shows
 as `resume`: run `factory/bin/job advance <id> intake` and go to **intake**.
+A `resume` line in stage `parked` names a stage in its note (`eligible again:
+resumes from <stage>`): run `factory/bin/job advance <id> <stage>`, then resume
+that stage as above. If it refuses, the job stays parked: tell the user why.
 A `needs-decision` job always shows as `wait`: leave it until the user
 approves its spec or sends it back (see **/factory <anything>**). When you
 resume a `spec` job whose folder has a `spec-<m>.md`, the user sent its spec
@@ -481,7 +504,10 @@ bare header.
 
 Run one issue with the same steps. First check for an update and start the
 dashboard, as in **Before step 0** and step 0 above, then look at the queue.
-If `factory/bin/job queue` shows a job for it, resume that job; otherwise
+Read it with `factory/bin/job queue --park`, or with plain
+`factory/bin/job queue` when this session has any agent running, as in step 1.
+If it shows a job for the issue, resume that job (a `skip` line in stage
+`parked` can't resume yet: tell the user what its note says and stop); otherwise
 `factory/bin/job create <n>`. Before the summary line for that job, which
 finishes the run, stop the `job watch` watcher by its task id if one is
 running. No watcher may be left running after a run ends, including when you
@@ -505,6 +531,11 @@ new feature, ask.
   the job's branch for `handoff`, or files on the ticket to review and run
   (and close the ticket, or merge the PR for `both`). A `handoff` line that
   says the ticket was reopened needs the question in **Reopened tickets**.
+  For each `skip` line in stage `parked`, say why the job is parked, what
+  brings it back (the note says: reopen the ticket, restore the label, or
+  both) and that they can reject it instead. A `skip` line in a running stage
+  parks at its next stage boundary. Never use `--park` here: an agent may be
+  working.
 - **Feedback on a `needs-human` or `handoff` job** (including review comments
   from the team's PR): pass their words verbatim on stdin:
 
@@ -562,7 +593,7 @@ new feature, ask.
   `<header> The operator sent the spec back: read feedback-<k>.md and the earlier spec-<m>.md, and write a new spec.md.`
   and continue from **spec**: a revised spec that still lists decisions is
   held again.
-- **Rejecting or benching a `needs-info`, `needs-decision`, `needs-human` or `handoff` job**:
+- **Rejecting or benching a `needs-info`, `needs-decision`, `needs-human`, `handoff` or `parked` job**:
   pass their reason verbatim on stdin:
 
   ```bash

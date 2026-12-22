@@ -285,7 +285,8 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   watch` reads the queue while agents run, so a ticket labeled mid-step, or a
   job merged by hand, is picked up before the step ends. Raise it for a
   tracker with tight rate limits: each poll costs one queue listing, one PR or
-  branch check per unfinished job with code, and one fetch per needs-info job.
+  branch check per unfinished job with code, one fetch per needs-info job, and
+  one per running or parked job whose ticket isn't in the listing.
   In git mode each poll also runs `git fetch origin <base>` in the repo's
   clone. That is the only change `job queue --peek` makes outside
   `factory/jobs/`: it moves `origin/<base>` and never touches a worktree.
@@ -888,7 +889,7 @@ file first; steps 1 and 2 say which file is which.
 session is running, or if `factory/bin/job summary` shows a job mid-stage
 (`intake`, `spec`, `build`, `gate`, `review`, `approve` or `merging`): an
 update mid-job can change the rules a running job follows. Jobs that wait on a
-person (`needs-info`, `needs-decision`, `needs-human`, `handoff`) are fine. The working tree must
+person (`needs-info`, `needs-decision`, `needs-human`, `handoff`, `parked`) are fine. The working tree must
 be clean. Stay on the current branch, and never touch `factory/jobs/` or
 `.worktrees/`. The update check at the start of a `/factory run`, before any
 job has started, doesn't count as a running session: when the user says yes
