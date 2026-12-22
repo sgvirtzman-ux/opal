@@ -90,6 +90,15 @@ def validate_adf(doc):
     for b in doc["content"]:
         walk(b)
 
+def broken_answer(handler, how):
+    """A 200 whose body stops short of its Content-Length ("truncated"), or is a page of HTML ("garbled")."""
+    raw = b'{"key": "PROJ' if how == "truncated" else b"<html>Sign in</html>"
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(raw) + (500 if how == "truncated" else 0)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body=None):
@@ -112,6 +121,7 @@ class H(BaseHTTPRequestHandler):
         # STATE["faults"]: {"method", "prefix", "skip"} fails the request after
         # `skip` matching ones with a 500, once, to test the factory's recovery.
         # {"method", "prefix"/"path", "always": True} fails every matching request instead, until it's removed.
+        # "answer": "truncated" or "garbled" gives a 200 that's cut short, or isn't JSON, instead of the 500.
         for f in STATE.get("faults", []):
             if f["method"] == method and (path == f["path"] if "path" in f else path.startswith(f["prefix"])):
                 if f.get("skip"):
@@ -119,6 +129,8 @@ class H(BaseHTTPRequestHandler):
                     break
                 if not f.get("always"):
                     STATE["faults"].remove(f)
+                if f.get("answer"):
+                    return broken_answer(self, f["answer"])
                 return self.send(500, {"errorMessages": ["injected failure"]})
         try:
             return self.handle_route(method, path, q, body)

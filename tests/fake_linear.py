@@ -18,6 +18,7 @@ import json, re, threading, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+from fake_jira import broken_answer
 
 KEY = "lin_api_test"  # the test LINEAR_API_KEY; Linear's personal keys go in Authorization as-is
 ME = {"id": "usr-operator", "name": "bot", "displayName": "Factory Bot", "email": "bot@example.com"}
@@ -106,7 +107,8 @@ def reset():
         "labels": {f"lbl-{n}": name for n, name in enumerate(DEFAULT_LABELS)},
         "workspace_labels": {"lbl-ws-bug": "Bug"},
         "faults": [],      # [{"op": name, "skip": n}]: fail that operation once, after n matching calls;
-                           # with "always": True, every time until it's removed; with "id", only for that issue
+                           # with "always": True, every time until it's removed; with "id", only for that issue;
+                           # "answer": see fake_jira.broken_answer
         "unlisted": [],    # identifiers the queue leaves out, as the factory's 200-issue limit would
         "rate_limit": 0,   # answer the next n calls with HTTP 429 + RATELIMITED
         "upload_fail": 0,  # answer the next n uploads with HTTP 403
@@ -386,6 +388,8 @@ class H(BaseHTTPRequestHandler):
                     break
                 if not f.get("always"):
                     STATE["faults"].remove(f)
+                if f.get("answer"):
+                    return broken_answer(self, f["answer"])
                 return self.send(200, {"errors": [{"message": "injected failure"}], "data": None})
         try:
             return self.send(200, {"data": handle(op, v, self.server.server_port)})
