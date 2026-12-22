@@ -409,7 +409,11 @@ with the job's folder, so `factory/bin/job` sums the transcripts that name it
 and prices them with `prices_usd_per_mtok`. The prompt is the transcript's
 first user line, so lines Claude Code writes before it (such as queued-command
 attachments) are skipped, and a transcript that can't be read that way belongs
-to no job instead of stopping the factory. The figure is the API-equivalent
+to no job instead of stopping the factory. The estimate is best-effort: usage
+rows that are malformed and transcripts that can't be read are left out with a
+warning, which lowers the figure until a later sync can read them, and if the
+estimate itself fails, the job keeps its previous figures and its command goes
+on. The figure is the API-equivalent
 cost of the job's agents; on a subscription it shows relative spend, not your
 bill. The same pass records `tokens` in `job.json`: the input, output and
 cache-write tokens of those messages, each message once, with a model that has

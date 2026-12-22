@@ -722,7 +722,8 @@ def transcripts_dir():
 
 
 def prompt_text(entry):
-    """The text of a transcript's prompt entry, or None when its message or content can't be read."""
+    """The text of a transcript's prompt entry, or None when its message or content can't be read.
+    A content block whose `text` isn't a string is a TypeError."""
     msg = entry["message"]
     content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, str):
@@ -733,6 +734,28 @@ def prompt_text(entry):
 
 
 _unpriced = set()
+_bad_transcripts = set()
+BAD_LINES = "skipped lines with malformed usage or invalid UTF-8"
+
+
+def transcript_warning(path, what):
+    """Warn once per transcript that all or part of it was skipped."""
+    if path not in _bad_transcripts:
+        _bad_transcripts.add(path)
+        print(f"job: warning: transcript {posix(path)}: {what}; left out of cost_usd and tokens", file=sys.stderr)
+
+
+def valid_usage(msg):
+    """True when an assistant message's id, model and every count usage() reads have the type it needs."""
+    def counts(d, *keys):
+        return all(type(d.get(k, 0)) is int for k in keys)  # not isinstance: a bool is an int
+
+    u = msg["usage"]
+    if not (all(isinstance(msg.get(k), str) and msg[k] for k in ("id", "model")) and isinstance(u, dict)):
+        return False
+    split = u.get("cache_creation")
+    return (counts(u, "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            and (split is None or isinstance(split, dict) and counts(split, "ephemeral_1h_input_tokens")))
 
 
 def usage(job):
@@ -746,36 +769,58 @@ def usage(job):
     in the cost. The prompt is the transcript's first user line: lines before it (such as
     queued-command attachments) are skipped, and a transcript whose prompt can't be read
     belongs to no job.
+
+    The estimate is best-effort. A transcript that can't be opened or read, or whose prompt
+    isn't UTF-8 or text, is skipped, and so is a line after the prompt that isn't UTF-8 or
+    whose usage is malformed; the rest still counts. Each such transcript gets one warning
+    per command. A line that isn't a JSON object, such as a last line still being written,
+    is skipped silently. sync() handles anything this raises.
     """
     needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
     total, total_tokens = 0.0, 0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
-        with path.open(encoding="utf-8") as f:
-            prompt = None
-            for line in f:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    break
-                if not isinstance(entry, dict):
-                    break
-                if entry.get("type") == "user" and "message" in entry:
-                    prompt = prompt_text(entry)
-                    break
-            if prompt is None or needle not in prompt:
-                continue
-            usage_by_message = {}
-            for line in f:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
+        usage_by_message = {}
+        try:
+            with path.open("rb") as f:  # decoded line by line, so a bad byte costs only its own line
+                prompt = None
+                for line in f:
+                    try:
+                        entry = json.loads(line.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        transcript_warning(path, "skipped, its prompt can't be read (invalid UTF-8)")
+                        break
+                    except ValueError:
+                        break
+                    if not isinstance(entry, dict):
+                        break
+                    if entry.get("type") == "user" and "message" in entry:
+                        try:
+                            prompt = prompt_text(entry)
+                        except TypeError:
+                            transcript_warning(path, "skipped, its prompt can't be read (a text block isn't text)")
+                        break
+                if prompt is None or needle not in prompt:
                     continue
-                if not isinstance(entry, dict):
-                    continue
-                msg = entry.get("message")
-                if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
-                    usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
+                for line in f:
+                    try:
+                        entry = json.loads(line.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        transcript_warning(path, BAD_LINES)
+                        continue
+                    except ValueError:
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    msg = entry.get("message")
+                    if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
+                        if valid_usage(msg):
+                            usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
+                        else:
+                            transcript_warning(path, BAD_LINES)
+        except OSError as e:
+            transcript_warning(path, f"skipped, it can't be read ({e.strerror or type(e).__name__})")
+            continue
         for model, u in usage_by_message.values():
             tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
                       + u.get("cache_creation_input_tokens", 0))
@@ -842,7 +887,11 @@ def sync(job):
                 m = re.fullmatch(r"VERDICT:\s*(PASS|CHANGES)", line or "")
                 job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
         queue_events(job, old_gate, old_reviews)
-    job["cost_usd"], job["tokens"] = usage(job)
+    try:
+        job["cost_usd"], job["tokens"] = usage(job)
+    except Exception as e:  # an estimate never blocks a state change: the job keeps the figures it has
+        print(f"job: warning: {job['id']}: cost estimate failed, cost_usd and tokens not updated: "
+              f"{type(e).__name__}: {' '.join(str(e).split())}", file=sys.stderr)
     return job
 
 
@@ -2403,14 +2452,16 @@ def cmd_summary(args):
     rows = [("job", "issue") + (("repo",) if multi else ()) + ("stage", "round", "pr", "cost", "time")]
     for j in jobs:
         sync(j)  # for display only; the orchestrator owns the saved state
+        # A job from before the count was recorded has no tokens when its estimate fails: show the cost alone.
+        tokens = f"{short_tokens(j['tokens'])} tokens / " if "tokens" in j else ""
         rows.append((j["id"], issue_ref(j)) + ((j.get("repo") or "-",) if multi else ())
                     + (j["stage"], str(j["round"]), f"#{j['pr']}" if j["pr"] else
                        "files" if deliverables.kind(j) == "files" else "-",
-                       f"{short_tokens(j['tokens'])} tokens / ${j['cost_usd']:.2f}", elapsed(j)))
+                       f"{tokens}${j['cost_usd']:.2f}", elapsed(j)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
-    print(f"total {short_tokens(sum(j['tokens'] for j in jobs))} tokens / ${sum(j['cost_usd'] for j in jobs):.2f} "
+    print(f"total {short_tokens(sum(j.get('tokens', 0) for j in jobs))} tokens / ${sum(j['cost_usd'] for j in jobs):.2f} "
           "(API-equivalent, factory agents only)")
 
 
