@@ -116,6 +116,7 @@
     { bank: -1, colors: [C.purple, C.magenta] },
     { bank: 1, colors: [C.blue, C.cyan] },
     { bank: -1, colors: [C.pass, C.cyan] },
+    { bank: 1, colors: [C.purple, C.blue] },
   ]
 
   function slidePoints({ flume, from, to, inside, lift, lifts }) {

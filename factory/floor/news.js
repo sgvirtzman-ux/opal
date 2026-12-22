@@ -20,6 +20,12 @@
   const numOf = (e, view) => (view ? view.num : String(e.job).split('-')[0])
   const round = (view) => (view && view.round ? `: round ${view.round}` : '')
 
+  // Where a parked job picks up again: in the stage it stopped in, with nothing decided in between.
+  const RESUMES = {
+    intake: 'at intake', spec: 'at its spec', build: 'at the bench', gate: 'at the gate',
+    review: 'in review', approve: 'with the approver', merging: 'at the merge',
+  }
+
   // What a move to each stage is called. (e, view, num) -> words
   const MOVES = {
     intake: (e, v, n) => (e.from === 'needs-info' ? `${n}: the author answered` : `${n} is back at intake`),
@@ -42,6 +48,7 @@
     merged: (e, v, n) => `${n} merged`,
     delivered: (e, v, n) => `${n} delivered`,
     rejected: (e, v, n) => `${n} rejected`,
+    parked: (e, v, n) => `${n} is parked${v && v.parked ? `: ${v.parked.reason}` : ''}`,
   }
 
   // One event, in plain words; null for the ones that need no saying (a cost
@@ -53,6 +60,7 @@
       if (e.stage !== 'intake') return `${n} is on the island`
       return view ? `${n} arrived: ${clip(view.title)}` : `${n} arrived`
     }
+    if (e.type === 'move' && e.from === 'parked' && RESUMES[e.to]) return `${n}'s ticket is back in the queue: it resumes ${RESUMES[e.to]}`
     if (e.type === 'move') return MOVES[e.to] ? MOVES[e.to](e, view, n) : `${n} moved to a stage this page doesn't know: “${clip(String(e.to))}”`
     if (e.type === 'gate-result') return `${n} ${e.result === 'PASS' ? 'passed' : 'failed'} the gate`
     if (e.type === 'verdict') {

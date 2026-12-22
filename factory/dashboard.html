@@ -359,7 +359,7 @@ const COLUMNS = [
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-decision', 'needs-human', 'handoff'], cls: 'human' },
+  { label: 'Needs human', who: 'you', stages: ['needs-decision', 'needs-human', 'handoff', 'parked'], cls: 'human' },
   { label: 'Done', who: 'merged · delivered · rejected', stages: ['merged', 'delivered', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
@@ -513,6 +513,7 @@ function card(job, rounds, compact) {
     : job.stage === 'needs-decision' ? '<span class="flag">decision needed</span>'
     : human ? '<span class="flag">your call</span>'
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
+    : job.stage === 'parked' ? '<span class="flag wait">parked</span>'
     : job.stage === 'rejected' ? '<span class="flag wait">rejected</span>' : ''
   const risk = job.intake?.risk
   // A job for a reopened ticket: after an earlier job (reopen_of), or on a ticket the factory filed
@@ -541,6 +542,8 @@ function card(job, rounds, compact) {
       ${compact ? '' : `${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>`}
       ${job.stage === 'needs-decision' ? '<div class="hint">approve the spec or send it back<br>/factory &lt;anything&gt;</div>'
+        : job.stage === 'parked' ? `<div class="hint">${esc(job.parked?.reason)}; resumes from ${esc(job.parked?.stage)}<br>`
+          + 'once the ticket is open and labeled again: /factory run<br>or reject it: /factory &lt;anything&gt;</div>'
         : human ? `<div class="hint">${job.stage === 'handoff' && kind === 'files' ? 'run the files on the ticket, then close it<br>'
         : job.stage === 'handoff' && kind === 'both' ? `run the files, then merge ${job.pr ? `PR #${job.pr}` : esc(job.branch)}<br>`
         : job.stage === 'handoff' ? `open a PR from ${esc(job.branch)} and merge it<br>`
