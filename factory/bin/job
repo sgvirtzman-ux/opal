@@ -100,7 +100,10 @@ Usage:
   job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
                                  with your reason (stdin)
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
-  job sync <job>                 refresh reviews, gate, cost and tokens from the job's files
+  job sync <job> [--local]       refresh reviews, gate, cost and tokens from the job's files. With
+                                 tracker.team_dashboard (Jira), also write the job's stage field and property
+                                 on its ticket again, which every stage change does too; --local (used by
+                                 factory/bin/route) leaves that out
   job summary [<job>...]         table of jobs: issue, stage, PR, tokens and cost, time
   job header <job>               the line every agent prompt for the job starts with
   job model <agent>              the model config.json agent_models sets for intake, spec-writer,
@@ -109,7 +112,8 @@ Usage:
                                  agent_models sets for the same four; prints nothing when it sets none
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
-  job check-tracker              check the tracker's and the code host's settings
+  job check-tracker              check the tracker's and the code host's settings, on Jira with
+                                 tracker.team_dashboard and its stage field; warns that GitHub and Linear ignore it
 
 <job> is a job id (004-dark-mode) or an issue id: 12 on GitHub, PROJ-12 on Jira, ENG-12 on Linear. An issue
 id means its latest job: a reopened issue has one job per time it was built.
@@ -326,7 +330,7 @@ _locks = {}
 
 
 def load(job_id):
-    """Read a job, holding its lock until this process exits."""
+    """Read a job, holding its lock until this process exits, or until write_team_dashboard() releases it."""
     path = job_dir(job_id) / "job.json"
     if not path.exists():
         die(f"no job {job_id}")
@@ -358,6 +362,9 @@ def save(job):
     tmp.write_text(text, encoding="utf-8")
     until_allowed(lambda: tmp.replace(path))
     log_events(job)
+    before = _on_disk.get(job["id"])
+    if before is None or before["stage"] != job["stage"]:
+        dashboard_due(job)
     _on_disk[job["id"]] = json.loads(text)
 
 
@@ -550,6 +557,128 @@ def log_events(job):
         event_warning(job, e)
 
 
+# ---- The team dashboard: config.json tracker.team_dashboard (Jira) ----------
+#
+# save() and `job sync` only note that a job is due a write. The writes, a
+# custom field with the stage and an issue property with the job's state, are
+# Jira calls, so they wait until the command is done and its job locks are
+# released (`job merge` also makes them before its merge checks). They show the
+# job as job.json holds it then, and a failure is only a warning.
+
+CAUSES = {"builder-blocked", "gate-failed", "rounds-exhausted", "merge-failed", "approver"}
+_dashboard_due = {}  # job ids waiting for a write, in order
+_dashboard_warned = set()
+
+
+def dashboard_config():
+    """tracker.team_dashboard as config.json has it, or None when it's off or the tracker isn't Jira."""
+    t = CONFIG.get("tracker")
+    return t.get("team_dashboard") if isinstance(t, dict) and t.get("type") == "jira" else None
+
+
+def dashboard_due(job):
+    if dashboard_config() is not None:
+        _dashboard_due[job["id"]] = True
+
+
+def dashboard_warning(job_id, key, what, e):
+    """Print a failed write's warning, once per command for each key."""
+    if key in _dashboard_warned:
+        return
+    _dashboard_warned.add(key)
+    why = str(e) if isinstance(e, (Refused, trackers.TrackerError)) else f"{type(e).__name__}: {e}"
+    print(f"job: warning: {job_id}: {what}: {' '.join(why.split())}", file=sys.stderr)
+
+
+def write_team_dashboard():
+    """Release every job lock, then write each due job's stage field and property to its ticket."""
+    due = list(_dashboard_due)
+    _dashboard_due.clear()
+    if not due:
+        return
+    try:
+        settings = trackers.team_dashboard(dashboard_config())
+        with contextlib.suppress(OSError, ValueError):  # a closed stdout is the command's own problem
+            sys.stdout.flush()  # its output doesn't wait for Jira
+        for f in _locks.values():
+            f.close()
+        _locks.clear()
+    except Exception as e:
+        dashboard_warning(due[0], "setup", "the team dashboard wasn't updated", e)
+        return
+    for job_id in due:
+        write_stage_field(job_id, settings)
+        write_property(job_id, settings)
+
+
+def write_stage_field(job_id, settings):
+    stage = None
+    try:
+        job = read_job(job_id)
+        if job is None:
+            return
+        stage = job["stage"]
+        tracker().set_stage(track(job), settings["stage_field"], stage)
+    except Exception as e:
+        what = "the stage field wasn't set" + (f" to {stage} (if it has no option named {stage}, add one in Jira)"
+                                               if stage else "")
+        dashboard_warning(job_id, (job_id, "field", stage), what, e)
+
+
+def write_property(job_id, settings):
+    try:
+        job = read_job(job_id)
+        if job is None:
+            return
+        tracker().set_property(track(job), settings["property"], dashboard_property(job, settings))
+    except Exception as e:
+        dashboard_warning(job_id, (job_id, "property"), "the team dashboard's property wasn't written", e)
+
+
+def dashboard_property(job, settings):
+    """The property's value, field by field. Intake's risk and surfaces, the gate and the verdicts come from
+    files agents wrote, so only values the factory knows get through."""
+    intake = job.get("intake") or {}
+    risk = intake.get("risk")
+    routed = (job.get("agents") or {}).get("reviewers") or {}
+    value = {
+        "format": 1,
+        "factory": settings["factory"],
+        "updated": now(),
+        "job": job["id"],
+        "repo": job.get("repo"),
+        "kind": deliverables.kind(job),
+        "stage": job["stage"],
+        "round": job["round"],
+        "round_limit": job["round_limit"],
+        "risk": risk if risk in CONFIG.get("review_routing", {}) else None,
+        "surfaces": [s for s in intake.get("surfaces") or [] if s in CONFIG.get("surface_reviewers", {})],
+        "gate": job["gate"] if job.get("gate") in {"PASS", "FAIL"} else None,
+        "reviews": {r: v for r, v in (job.get("reviews") or {}).items()
+                    if r in routed and v in {"PASS", "CHANGES", "pending", "invalid"}},
+        "cause": escalation_cause(job) if job["stage"] == "needs-human" else None,
+        "started": job["started"],
+        "ended": job["ended"],
+        "pr_url": job.get("pr_url"),
+    }
+    if settings["include_cost"]:
+        value["cost_usd"], value["tokens"] = job.get("cost_usd"), job.get("tokens")
+    return value
+
+
+def escalation_cause(job):
+    """The cause on the job's last move to needs-human in events.jsonl, or `unknown` for one outside CAUSES."""
+    path, cause = job_dir(job["id"]) / "events.jsonl", None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []:
+        try:
+            event = json.loads(line)
+        except ValueError:  # a line cut off mid-write
+            continue
+        if isinstance(event, dict) and event.get("event") == "stage" and event.get("to") == "needs-human":
+            cause = event.get("cause")
+    return cause if cause in CAUSES else "unknown"
+
+
 def job_number(job_id):
     return int(job_id.split("-", 1)[0])
 
@@ -563,7 +692,7 @@ def all_jobs():
 
 
 def read_job(job_id):
-    """Read a job without its lock, for `job queue --peek`. A read that fails (Windows refuses one while
+    """Read a job without its lock, for `job queue --peek` and the team dashboard's writes. A read that fails (Windows refuses one while
     save() replaces the file) or gives text that isn't whole JSON is tried again for about a second.
     None when the job's folder was deleted since it was listed."""
     path = job_dir(job_id) / "job.json"
@@ -642,7 +771,8 @@ def withdrawal(job):
 
 
 def park(job, reason):
-    """Move a job in a running stage to parked and save it. Only job.json (and its event log) changes."""
+    """Move a job in a running stage to parked and save it. Only job.json (and its event log) changes here;
+    with tracker.team_dashboard, the ticket's stage field and property follow once the command is done."""
     job["parked"] = {"stage": job["stage"], "reason": reason, "at": now()}
     event_note(job, reason=reason)
     save(finish(job, "parked"))
@@ -2358,6 +2488,9 @@ def cmd_merge(job):
     sync(job)
     if job["stage"] == "approve":
         save(advance(job, "merging"))
+        if dashboard_config() is not None:  # shown now: the sync, the gate and the push can take minutes
+            write_team_dashboard()
+            job = load(job["id"])
     if job["stage"] != "merging":
         die(f"{job['id']} is in {job['stage']}, not approve or merging")
     if deliverables.has_code(job) and host(job).is_merged(job):
@@ -2664,6 +2797,9 @@ def cmd_new_issue(title, body):
 
 
 def cmd_check_tracker():
+    settings = CONFIG.get("tracker") or {}
+    if settings.get("type", "github") != "jira" and settings.get("team_dashboard") is not None:
+        print("job: warning: config.json tracker.team_dashboard is ignored: only Jira supports it", file=sys.stderr)
     for line in tracker().check(LABELS["queue"]):
         print(line)
     bash = shell.find_bash(CONFIG)
@@ -2754,9 +2890,11 @@ def main(argv):
             cmd_reject(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:
             cmd_agents(sync(resolve(args[0])), args[1])
-        elif cmd == "sync" and len(args) == 1:
+        elif cmd == "sync" and (len(args) == 1 or args[1:] == ["--local"]):
             job = sync(resolve(args[0]))
             save(job)
+            if len(args) == 1:
+                dashboard_due(job)
             adv = advisory(job) if job["agents"] else []
             reviews = " ".join(f"{k}:{v}" + ("(advisory)" if k in adv else "") for k, v in job["reviews"].items())
             print(f"{job['id']}: {job['stage']} round {job['round']} gate {job['gate'] or '-'} {reviews}".rstrip())
@@ -2781,4 +2919,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    finally:  # also when the command failed after it saved a stage change
+        write_team_dashboard()

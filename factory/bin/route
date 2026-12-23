@@ -84,7 +84,7 @@ def main(argv):
     job_id = argv[0]
     job_bin = str(FACTORY / "bin" / "job")
     # Through this Python: Windows can't run a script by its #! line.
-    res = subprocess.run([sys.executable, job_bin, "sync", job_id], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    res = subprocess.run([sys.executable, job_bin, "sync", job_id, "--local"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(res.stderr.strip())
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text(encoding="utf-8"))
