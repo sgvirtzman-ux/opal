@@ -373,6 +373,69 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
     statuses. Sub-task workflows move `ready_status` → `start_status` →
     `merged_status` → `closed_status`, and `start_status` → `closed_status`
     for rejections; each move must be allowed directly.
+  - `team_dashboard` (optional): show each job's state on its ticket, for a
+    dashboard several people's factories share. It's opt-in: leave it out
+    unless the team uses that dashboard. If so, add:
+
+    ```json
+    "team_dashboard": {
+      "factory": "<this factory's name>",
+      "stage_field": "Factory stage",
+      "property": "opal.factory.job",
+      "include_cost": true
+    }
+    ```
+
+    - `factory` (required): the name the dashboard shows for this factory,
+      different for each factory that reports to it.
+    - `stage_field` (required): the custom field that holds the job's stage,
+      by name or by id (`customfield_10050`). Use the id if two fields share
+      the name.
+    - `property` (optional, default `opal.factory.job`): the key of the issue
+      property that holds the job's state as JSON. Change it only if the
+      dashboard reads another key.
+    - `include_cost` (optional, default `true`): `false` leaves the job's cost
+      and tokens out of the property.
+
+    At every stage change and `job sync`, the factory sets the field and the
+    property on the ticket the job is tracked on (the sub-task, with
+    `subtasks`). DESIGN.md lists what the property holds. A failed write only
+    prints a warning. `factory/bin/job check-tracker` checks these settings
+    and that the field exists, but not its options.
+
+    A Jira admin sets the field up first:
+
+    1. Create a single-select custom field named `Factory stage`, on the issue
+       types the factory works on and on its sub-task type, and put it on
+       their edit screens.
+    2. Give it one option for each stage, spelled exactly:
+
+       ```
+       intake
+       needs-info
+       spec
+       needs-decision
+       build
+       gate
+       review
+       approve
+       merging
+       needs-human
+       handoff
+       parked
+       merged
+       rejected
+       delivered
+       ```
+
+    3. Give the factory's account the project's Edit Issues permission, which
+       covers editing the field and setting issue properties.
+    4. Optionally, let only the factory accounts edit the field, so nobody
+       changes a stage by hand.
+
+    Each stage change edits the ticket, so its watchers may get Jira's usual
+    update emails. The dashboard's own Jira setup is documented in the team
+    dashboard repo.
 
   The factory makes one move at a time, so each move must be allowed directly
   in the workflow: `ready_status` → `start_status` → `merged_status`, and

@@ -483,6 +483,53 @@ failed append only warns, and the move is saved all the same. To read it:
 - `factory/bin/dashboard` serves the file like every other job file, with no
   `Range` support, so fetch it whole each time.
 
+**A team can see every factory's jobs through Jira.** The two pages above show
+one machine's jobs. With `tracker.team_dashboard` set (Jira only, off by
+default), the factory also writes each job's state to the ticket the job is
+tracked on, where a separate team dashboard reads it: the stage, as an option
+of a single-select custom field, and an issue property (`opal.factory.job`
+unless `property` names another) holding this JSON:
+
+| Field | Value |
+| --- | --- |
+| `format` | `1` |
+| `factory` | `team_dashboard.factory` from `config.json` |
+| `updated` | UTC time of the write, `2026-12-20T18:04:05Z` |
+| `job` | job id |
+| `repo` | the workspace repo the job builds in, or null |
+| `kind` | `code`, `files` or `both` |
+| `stage`, `round`, `round_limit` | from `job.json` |
+| `risk` | intake's risk if it's a key of `review_routing`, otherwise null |
+| `surfaces` | intake's surfaces that are keys of `surface_reviewers`; `[]` when none |
+| `gate` | `PASS`, `FAIL` or null |
+| `reviews` | routed reviewer → `PASS`, `CHANGES`, `pending` or `invalid` |
+| `cause` | null unless the stage is `needs-human`; then `builder-blocked`, `gate-failed`, `rounds-exhausted`, `merge-failed`, `approver` or `unknown` |
+| `cost_usd`, `tokens` | from `job.json`, null if not recorded; both absent with `include_cost: false` |
+| `started`, `ended` | from `job.json` |
+| `pr_url` | the PR's URL, or null |
+
+`save()` and `job sync` only note that a job is due a write. The writes happen
+once the command has released its job locks, so a slow Jira never holds up
+another command, and each shows the job as `job.json` holds it then. `job
+merge` also writes `merging` before its sync and gate, which can take minutes.
+To read the property:
+
+- `format` is the contract with the team dashboard repo. It goes up on any
+  breaking change.
+- `ended` is also set while a job waits on a person, so it doesn't mean the job
+  is finished. `stage` says that.
+- `cause` is `unknown` for causes outside the list, such as `off-gated-commit`
+  and `reviewer-failed`.
+- With `tracker.subtasks`, the parent ticket keeps the last state from before
+  the sub-task opened. For each `factory` and `job`, take the property with the
+  newest `updated`.
+- Issue text, the text of specs, reviews and decisions, check logs, the names
+  and contents of deliverables, and the worktree's path are never sent. The
+  property is built field by field from the table, and values that come from
+  files agents wrote are checked against the ones the factory knows.
+- A failed write only warns, and is not retried. The next stage change or
+  `job sync` writes the current state again, so a property can be behind.
+
 ## Guardrails
 
 - Only issues labeled `factory` run, so the label is the trust boundary. On
