@@ -399,6 +399,11 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
     - `include_cost` (optional, default `true`): `false` leaves the job's cost
       and tokens out of the property.
 
+    Before you turn this on, know who can read it: anyone who can view the
+    ticket can normally read the property, since Jira has no separate
+    permission for it. That includes the job's cost and tokens, unless
+    `include_cost` is `false`.
+
     At every stage change and `job sync`, the factory sets the field and the
     property on the ticket the job is tracked on (the sub-task, with
     `subtasks`). DESIGN.md lists what the property holds. A failed write only
