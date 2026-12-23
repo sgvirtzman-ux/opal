@@ -362,9 +362,6 @@ def save(job):
     tmp.write_text(text, encoding="utf-8")
     until_allowed(lambda: tmp.replace(path))
     log_events(job)
-    before = _on_disk.get(job["id"])
-    if before is None or before["stage"] != job["stage"]:
-        dashboard_due(job)
     _on_disk[job["id"]] = json.loads(text)
 
 
@@ -519,8 +516,11 @@ def queue_events(job, old_gate, old_reviews):
 
 
 def log_events(job):
-    """Append this save's lines to events.jsonl, in one write. A failure is only a warning."""
+    """Append this save's lines to events.jsonl, in one write. A failure is only a warning. A new job or a
+    changed stage is also due a write for the team dashboard."""
     before, queued, note = _on_disk.get(job["id"]), _queued.pop(job["id"], []), _notes.pop(job["id"], {})
+    if before is None or before["stage"] != job["stage"]:
+        dashboard_due(job)
     try:
         path = job_dir(job["id"]) / "events.jsonl"
         size = path.stat().st_size if path.exists() else 0
@@ -559,7 +559,7 @@ def log_events(job):
 
 # ---- The team dashboard: config.json tracker.team_dashboard (Jira) ----------
 #
-# save() and `job sync` only note that a job is due a write. The writes, a
+# save(), in log_events(), and `job sync` only note that a job is due a write. The writes, a
 # custom field with the stage and an issue property with the job's state, are
 # Jira calls, so they wait until the command is done and its job locks are
 # released (`job merge` also makes them before its merge checks). They show the
@@ -692,8 +692,9 @@ def all_jobs():
 
 
 def read_job(job_id):
-    """Read a job without its lock, for `job queue --peek` and the team dashboard's writes. A read that fails (Windows refuses one while
-    save() replaces the file) or gives text that isn't whole JSON is tried again for about a second.
+    """Read a job without its lock, for `job queue --peek` and the team dashboard's writes. A read that fails
+    (Windows refuses one while save() replaces the file) or gives text that isn't whole JSON is tried again
+    for about a second.
     None when the job's folder was deleted since it was listed."""
     path = job_dir(job_id) / "job.json"
     deadline = time.monotonic() + 1
