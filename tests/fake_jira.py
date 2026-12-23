@@ -25,6 +25,13 @@ STATE = {
         "PROJ-2": {"summary": "Already done", "labels": ["factory"], "status": "Done", "description": None, "comments": []},
     },
     "next": 3,
+    # GET /field. "options": what a single-select field offers; a test can take one out.
+    "fields": [{"id": "summary", "name": "Summary", "custom": False},
+               {"id": "customfield_10016", "name": "Story points", "custom": True},
+               {"id": "customfield_10050", "name": "Factory stage", "custom": True}],
+    "options": {"customfield_10050": ["intake", "needs-info", "spec", "needs-decision", "build", "gate", "review",
+                                      "approve", "merging", "needs-human", "handoff", "parked", "merged", "rejected",
+                                      "delivered"]},
 }
 # A real company-managed workflow: ready → start is direct, start → QA is direct,
 # QA sits in "In Progress", UAT Ready sits in "To Do", and Open can't jump ahead.
@@ -122,8 +129,12 @@ class H(BaseHTTPRequestHandler):
         # `skip` matching ones with a 500, once, to test the factory's recovery.
         # {"method", "prefix"/"path", "always": True} fails every matching request instead, until it's removed.
         # "answer": "truncated" or "garbled" gives a 200 that's cut short, or isn't JSON, instead of the 500.
-        for f in STATE.get("faults", []):
-            if f["method"] == method and (path == f["path"] if "path" in f else path.startswith(f["prefix"])):
+        # "status": 403 (say) answers with that instead of the 500. "body": "fields" takes only requests whose
+        # body has that key. "hold": (arrived, release), two threading.Events, sets the first, then answers as
+        # usual once the second is set.
+        for f in list(STATE.get("faults", [])):
+            if (f["method"] == method and (path == f["path"] if "path" in f else path.startswith(f["prefix"]))
+                    and ("body" not in f or f["body"] in (body or {}))):
                 if f.get("skip"):
                     f["skip"] -= 1
                     break
@@ -131,7 +142,12 @@ class H(BaseHTTPRequestHandler):
                     STATE["faults"].remove(f)
                 if f.get("answer"):
                     return broken_answer(self, f["answer"])
-                return self.send(500, {"errorMessages": ["injected failure"]})
+                if f.get("hold"):
+                    arrived, release = f["hold"]
+                    arrived.set()
+                    release.wait(9)
+                    break
+                return self.send(f.get("status", 500), {"errorMessages": ["injected failure"]})
         try:
             return self.handle_route(method, path, q, body)
         except AssertionError as e:
@@ -197,6 +213,14 @@ class H(BaseHTTPRequestHandler):
             name = re.search(rb'name="file"; filename="([^"]+)"', head).group(1).decode()
             I[m.group(1)].setdefault("attachments", []).append({"filename": name, "data": data[:-2]})
             return self.send(200, [{"filename": name}])
+        if path == "/rest/api/3/field" and method == "GET":
+            return self.send(200, STATE["fields"])
+        m = re.match(r"^/rest/api/3/issue/([A-Z]+-\d+)/properties/([^/]+)$", path)
+        if m and method == "PUT" and m.group(1) in I:
+            props = I[m.group(1)].setdefault("properties", {})
+            code = 200 if m.group(2) in props else 201
+            props[m.group(2)] = body
+            return self.send(code)
         m = re.match(r"^/rest/api/3/issue/([A-Z]+-\d+)(/comment|/transitions|/changelog)?$", path)
         if not m or m.group(1) not in I:
             return self.send(404, {"errorMessages": ["Issue does not exist"]})
@@ -209,7 +233,15 @@ class H(BaseHTTPRequestHandler):
                 fields["parent"] = {"key": issue["parent"]}
             return self.send(200, {"key": key, "fields": fields})
         if sub is None and method == "PUT":
-            for op in body["update"]["labels"]:
+            for field, value in body.get("fields", {}).items():
+                if field not in STATE["options"]:
+                    return self.send(400, {"errorMessages": [], "errors": {
+                        field: f"Field '{field}' cannot be set. It is not on the appropriate screen, or unknown."}})
+                if value["value"] not in STATE["options"][field]:
+                    return self.send(400, {"errorMessages": [], "errors": {
+                        field: f"Option value '{value['value']}' is not valid"}})
+                issue.setdefault("fields", {})[field] = value["value"]
+            for op in body.get("update", {}).get("labels", []):
                 if "add" in op and op["add"] not in issue["labels"]: issue["labels"].append(op["add"])
                 if "remove" in op and op["remove"] in issue["labels"]: issue["labels"].remove(op["remove"])
             return self.send(204)

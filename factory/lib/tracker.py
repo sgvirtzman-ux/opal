@@ -142,6 +142,33 @@ def load(config, repo):
     raise TrackerError(f"config.json tracker.type is {kind!r}; use github, jira or linear")
 
 
+def team_dashboard(raw):
+    """config.json `tracker.team_dashboard` checked, with its defaults: {"factory", "stage_field", "property",
+    "include_cost"}. A TrackerError names the key that's wrong."""
+    where = "config.json tracker.team_dashboard"
+    if not isinstance(raw, dict):
+        raise TrackerError(f"{where} must be an object, not {json.dumps(raw)}")
+    missing = [k for k in ("factory", "stage_field")
+               if raw.get(k) is None or isinstance(raw[k], str) and not raw[k].strip()]
+    if missing:
+        raise TrackerError(f"{where} is missing {', '.join(missing)}")
+    settings = {"property": "opal.factory.job", "include_cost": True, **raw}
+    for key in ("factory", "stage_field"):
+        if not isinstance(settings[key], str):
+            raise TrackerError(f"{where}.{key} must be a string, not {json.dumps(settings[key])}")
+    # The team dashboard's reader drops a job whose factory name isn't in this shape, so it's refused here.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}", settings["factory"]):
+        raise TrackerError(f"{where}.factory must start with a letter or digit, then hold only letters, digits, "
+                           f"spaces, `.`, `_` and `-`, at most 40 characters, not {json.dumps(settings['factory'])}")
+    prop = settings["property"]
+    if not isinstance(prop, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", prop):
+        raise TrackerError(f"{where}.property must start with a letter or digit, then hold only letters, digits, "
+                           f"`.`, `_` and `-`, at most 255 characters, not {json.dumps(prop)}")
+    if not isinstance(settings["include_cost"], bool):
+        raise TrackerError(f"{where}.include_cost must be true or false, not {json.dumps(settings['include_cost'])}")
+    return {k: settings[k] for k in ("factory", "stage_field", "property", "include_cost")}
+
+
 # ---- GitHub Issues ---------------------------------------------------------
 
 
@@ -397,6 +424,8 @@ class Workflow:
 
 KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
 FACTORY_PROPERTY = "factory"  # Jira: entity property set on every factory comment
+FIELD_ID = re.compile(r"customfield_[0-9]+")  # Jira: a custom field's id
+DASHBOARD_TIMEOUT = 10  # seconds for each of tracker.team_dashboard's requests
 
 
 class Jira(Workflow):
@@ -460,6 +489,9 @@ class Jira(Workflow):
                      f'AND status in ("{s["ready_status"]}", "{s["start_status"]}")))')
         self.queue_jql = tracker.get("queue_jql") or f"{base} AND {where} ORDER BY created ASC"
         self._me = None
+        # Opt-in, and only check() refuses a wrong one: it must never stop another command.
+        self.team_dashboard = tracker.get("team_dashboard")
+        self._fields = None  # the site's fields, or the TrackerError reading them gave
 
     # -- HTTP
 
@@ -470,7 +502,7 @@ class Jira(Workflow):
                                "(see INSTALL.md: Jira)")
         return "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
 
-    def _req(self, method, path, body=None, query=None, raw=None, headers=None):
+    def _req(self, method, path, body=None, query=None, raw=None, headers=None, timeout=30):
         """One REST call. `raw` is (bytes, content type) for a body that isn't JSON."""
         url = self.site + path + ("?" + urlencode(query) if query else "")
         data, content_type = raw if raw else (json.dumps(body).encode() if body is not None else None, "application/json")
@@ -478,7 +510,7 @@ class Jira(Workflow):
             "Authorization": self._auth(), "Accept": "application/json",
             "Content-Type": content_type, **(headers or {})})
         what = f"Jira {method} {path}"
-        failed, raw = _send(req, what)
+        failed, raw = _send(req, what, timeout)
         if failed:
             detail = raw.decode(errors="replace")
             try:
@@ -687,6 +719,41 @@ class Jira(Workflow):
         hint = "" if self.ready_path else "; if the workflow needs stops on the way, list them in tracker.ready_path"
         return f"move it to {self.ready_status} by hand for the factory to pick it up: {why}{hint}"
 
+    # -- the team dashboard (tracker.team_dashboard)
+
+    def _find_field(self, wanted):
+        """(id, name) of the site's one custom field with this id or, ignoring case, this name."""
+        if self._fields is None:
+            try:
+                self._fields = self._req("GET", "/rest/api/3/field", timeout=DASHBOARD_TIMEOUT)
+            except TrackerError as e:
+                self._fields = e
+        if isinstance(self._fields, TrackerError):
+            raise self._fields
+        custom = [f for f in self._fields if f.get("custom")]
+        if FIELD_ID.fullmatch(wanted):
+            match = [f for f in custom if f["id"] == wanted]
+        else:
+            match = [f for f in custom if f["name"].casefold() == wanted.casefold()]
+        setting = f"config.json tracker.team_dashboard.stage_field {json.dumps(wanted, ensure_ascii=False)}"
+        if not match:
+            raise TrackerError(f"{setting} matches no custom field on {self.site}")
+        if len(match) > 1:
+            raise TrackerError(f"{setting} matches more than one custom field; use one's id: "
+                               + ", ".join(f["id"] for f in match))
+        return match[0]["id"], match[0]["name"]
+
+    def set_stage(self, key, field, stage):
+        """Set the single-select custom field (an id or a name) to the option named for the stage."""
+        field_id = field if FIELD_ID.fullmatch(field) else self._find_field(field)[0]
+        self._req("PUT", self._issue_path(key), body={"fields": {field_id: {"value": stage}}},
+                  timeout=DASHBOARD_TIMEOUT)
+
+    def set_property(self, key, name, value):
+        """Set the issue property `name` to a JSON value."""
+        self._req("PUT", self._issue_path(key, f"/properties/{quote(name, safe='')}"), body=value,
+                  timeout=DASHBOARD_TIMEOUT)
+
     def check(self, label):
         lines = [f"Jira user: {self.me()['name']} ({self.me()['id']})"]
         statuses = self._req("GET", f"/rest/api/3/project/{quote(self.project)}/statuses")
@@ -717,6 +784,11 @@ class Jira(Workflow):
                                        f"named {s[setting]!r}")
             lines.append(f"subtasks: each job is tracked on a {s['issue_type']}: {s['ready_status']} → "
                          f"{s['start_status']} → {s['merged_status']} → {s['closed_status']}")
+        if self.team_dashboard is not None:
+            d = team_dashboard(self.team_dashboard)
+            field_id, name = self._find_field(d["stage_field"])
+            lines.append(f"team_dashboard: stage field {name!r} ({field_id}), property {d['property']}, "
+                         f"factory {d['factory']!r}")
         lines.append(f"queue JQL: {self.queue_jql}")
         lines.append(f"issues in the queue: {len(self.list_queue(label))}")
         return lines
