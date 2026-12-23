@@ -387,7 +387,9 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
     ```
 
     - `factory` (required): the name the dashboard shows for this factory,
-      different for each factory that reports to it.
+      different for each factory that reports to it. It starts with a letter
+      or digit, then holds only letters, digits, spaces, `.`, `_` and `-`, at
+      most 40 characters; the dashboard can't show a job under any other name.
     - `stage_field` (required): the custom field that holds the job's stage,
       by name or by id (`customfield_10050`). Use the id if two fields share
       the name.

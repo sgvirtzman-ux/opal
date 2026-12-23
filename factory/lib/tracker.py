@@ -156,6 +156,10 @@ def team_dashboard(raw):
     for key in ("factory", "stage_field"):
         if not isinstance(settings[key], str):
             raise TrackerError(f"{where}.{key} must be a string, not {json.dumps(settings[key])}")
+    # The team dashboard's reader drops a job whose factory name isn't in this shape, so it's refused here.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}", settings["factory"]):
+        raise TrackerError(f"{where}.factory must start with a letter or digit, then hold only letters, digits, "
+                           f"spaces, `.`, `_` and `-`, at most 40 characters, not {json.dumps(settings['factory'])}")
     prop = settings["property"]
     if not isinstance(prop, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", prop):
         raise TrackerError(f"{where}.property must start with a letter or digit, then hold only letters, digits, "

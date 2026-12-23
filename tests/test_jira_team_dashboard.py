@@ -408,6 +408,10 @@ for name, board, want in (
         ("neither", {}, "tracker.team_dashboard is missing factory, stage_field"),
         ("not an object", True, "tracker.team_dashboard must be an object"),
         ("a factory that's a number", dict(BOARD, factory=5), "team_dashboard.factory"),
+        ("a factory name the dashboard would drop", dict(BOARD, factory="Sam's factory"), "team_dashboard.factory must start"),
+        ("a factory name that starts with a space", dict(BOARD, factory=" team-a"), "team_dashboard.factory must start"),
+        ("a factory name that ends in a newline", dict(BOARD, factory="team-a\n"), "team_dashboard.factory must start"),
+        ("a factory name that's too long", dict(BOARD, factory="a" * 41), "team_dashboard.factory must start"),
         ("a non-boolean include_cost", dict(BOARD, include_cost="yes"), "team_dashboard.include_cost"),
         ("a bad property", dict(BOARD, property="a/b"), "team_dashboard.property"),
         ("a property that's too long", dict(BOARD, property="a" * 256), "team_dashboard.property"),
@@ -418,6 +422,10 @@ for name, board, want in (
     r = f.job("check-tracker", ok=False)
     check(f"13. check-tracker refuses {name}", r.returncode != 0 and len(r.stderr.splitlines()) == 1 and want in r.stderr,
           r.stderr)
+for name in ("Team A_1.b-c", "7", "a" * 40):
+    set_board(f, dict(BOARD, factory=name))
+    r = f.job("check-tracker", ok=False)
+    check(f"13. check-tracker accepts a factory named {name}", r.returncode == 0 and name in r.stdout, r.stdout + r.stderr)
 fj.STATE["fields"].append({"id": "customfield_10051", "name": "FACTORY STAGE", "custom": True})
 set_board(f, dict(BOARD, stage_field="Factory stage"))
 r = f.job("check-tracker", ok=False)
