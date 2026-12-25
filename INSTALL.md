@@ -382,7 +382,8 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
       "factory": "<this factory's name>",
       "stage_field": "Factory stage",
       "property": "opal.factory.job",
-      "include_cost": true
+      "include_cost": true,
+      "heartbeat_url": "https://<the team floor's reader>/heartbeat"
     }
     ```
 
@@ -398,6 +399,10 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
       dashboard reads another key.
     - `include_cost` (optional, default `true`): `false` leaves the job's cost
       and tokens out of the property.
+    - `heartbeat_url` (optional): the address of the team floor's reader, to
+      tell it while `/factory run` is working that this factory is alive. An
+      `https://` address (`http://` only for `localhost` or `127.0.0.1`).
+      Leave it out and nothing is sent. See **The heartbeat** below.
 
     Before you turn this on, know who can read it: anyone who can view the
     ticket can normally read the property, since Jira has no separate
@@ -443,6 +448,34 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
     Each stage change edits the ticket, so its watchers may get Jira's usual
     update emails. The dashboard's own Jira setup is documented in the team
     dashboard repo.
+
+    **The heartbeat.** A ticket can't say that its factory crashed or was
+    stopped, so the team floor would show that factory's jobs as stuck. With
+    `heartbeat_url` set, the session that runs the factory tells the reader
+    that it is alive: when the run starts, at least every 60 seconds while it
+    works or watches the queue, and once more with `"stopped": true` when the
+    run ends. The reader shows a factory as offline 3 minutes after its last
+    heartbeat. Each one is a small POST: the factory's name, the time and
+    `stopped`, nothing about any job.
+
+    It needs a key, which the team floor's admin issues for this factory's
+    name (`infra/deploy.py key` in opal-team-floor). `factory` above must be
+    that name letter for letter. The key goes in the environment Claude Code
+    runs in, as `OPAL_HEARTBEAT_KEY`, next to the Jira token (see **Jira
+    credentials** below) and never in `factory/config.json` or any other
+    committed file:
+
+    ```json
+    { "env": { "OPAL_HEARTBEAT_KEY": "<key>" } }
+    ```
+
+    A heartbeat that fails never holds up a job: there is one try with a
+    5-second timeout, and one `job: warning:` line for each kind of failure in
+    a run. With the URL set and no key, the factory warns once and sends
+    nothing. A warning about a 401 means the key is wrong or revoked, or was
+    issued for another factory name: ask the admin for a new one.
+    `factory/bin/job check-tracker` checks the address and says whether the
+    key is set; it sends nothing.
 
   The factory makes one move at a time, so each move must be allowed directly
   in the workflow: `ready_status` → `start_status` → `merged_status`, and
