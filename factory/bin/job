@@ -1670,6 +1670,11 @@ def registered_worktrees(repo):
     return [dict(line.partition(" ")[::2] for line in entry.splitlines()) for entry in out.strip().split("\n\n")]
 
 
+def worktree_at(trees, path):
+    """The entry of registered_worktrees() at path, or None. Resolved, since git may list the real path of a link."""
+    return next((t for t in trees if Path(t["worktree"]).resolve() == path.resolve()), None)
+
+
 def open_worktree(job):
     """Create the job's worktree on its branch, or reuse what an earlier attempt at this move left. Anything else
     in the way is a conflict: it stops the move and is left as it is, for a person to sort out."""
@@ -1682,7 +1687,7 @@ def open_worktree(job):
                       f"`factory/bin/job advance {job['id']} spec` again")
 
     trees = registered_worktrees(repo)
-    here = next((t for t in trees if Path(t["worktree"]).resolve() == path.resolve()), None)
+    here = worktree_at(trees, path)
     if here:
         at = f"the worktree at {job['worktree']}"
         if here.get("branch") != ref:
@@ -2107,32 +2112,68 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
 def remove_worktree(job, quiet=False):
     """Remove a finished job's worktree and local branch, best effort.
 
+    Only the job's own: git lists a worktree at the job's path, on the job's
+    branch, and the folder has a `.git`. A job can finish without ever having
+    made one (intake stopped on a conflict, say), so anything else at the path
+    may be someone's work: it stays as it is, and so does every branch.
+
     It never fails the move. By the time a job finishes, the tracker has been
     told (merged, rejected, delivered); failing here would leave the job
     unsaved in its old stage, and the next run would tell the tracker again.
     On Windows a folder can't be deleted while a process still runs in it or
     holds a file open in it: a build server a check started, an editor, a
-    terminal. So a worktree that won't go is marked `worktree_left`, and `job
-    queue` tries again each run until it's gone.
+    terminal. When a removal fails, git may have dropped its record of the
+    worktree already. Then it can't remove the rest of the folder any more:
+    the branch goes now, and the folder is left to delete by hand. While git
+    still lists the worktree (it's locked, say), or its list can't be read,
+    the job is marked `worktree_left`, and `job queue` tries again each run.
     """
     repo = repo_of(job)
     if not (job.get("worktree") and repo):
         return
-    if Path(job["worktree"]).exists():
+    path, branch = Path(job["worktree"]), job["branch"]
+    there = path.exists()
+    if not there and not job.get("worktree_left"):
+        return  # never made (the job stopped before intake accepted it): leave any branch by that name alone
+
+    def warn(what):
+        if not quiet:
+            print(f"job: warning: {job['id']}: {what}", file=sys.stderr)
+
+    try:
+        here = worktree_at(registered_worktrees(repo), path)
+    except Refused as e:
+        job["worktree_left"] = True
+        warn(f"couldn't check whether {job['worktree']} is its worktree ({' '.join(str(e).split())}), so nothing was "
+             f"removed. The job is {job['stage']} all the same; `job queue` tries again on each run.")
+        return
+    own = here is not None and here.get("branch") == f"refs/heads/{branch}"
+    if there and not (own and (path / ".git").exists()):
+        job.pop("worktree_left", None)
+        warn(f"{job['worktree']} doesn't hold this job's worktree, so it was left as it is, and so was any branch "
+             f"named {branch}. The job is {job['stage']} all the same.")
+        return
+    if there:
         res = run(["git", "worktree", "remove", "--force", job["worktree"]], cwd=repo.path, check=False)
         if res.returncode != 0:
-            job["worktree_left"] = True
-            if not quiet:
-                print(f"job: warning: {job['id']}: couldn't remove its worktree {job['worktree']} "
-                      f"({(res.stderr or res.stdout).strip()}). The job is {job['stage']} all the same. Something "
-                      "may still be using the folder (a build server, an editor, a terminal); `job queue` tries "
-                      "again on each run.", file=sys.stderr)
-            return
-    elif job.get("worktree_left"):
+            why = " ".join((res.stderr or res.stdout).split())
+            try:
+                listed = worktree_at(registered_worktrees(repo), path) is not None
+            except Refused:
+                listed = True  # can't tell: check again on a later run
+            if listed:
+                job["worktree_left"] = True
+                warn(f"couldn't remove its worktree {job['worktree']} ({why}). The job is {job['stage']} all the same. "
+                     "Something may still be using the folder (a build server, an editor, a terminal); `job queue` "
+                     "tries again on each run.")
+                return
+            warn(f"couldn't delete all of its worktree's folder: part of it is left at {job['worktree']} ({why}). The "
+                 f"job is {job['stage']} all the same. Something may still be using the folder (a build server, an "
+                 "editor, a terminal); git no longer tracks it, so delete it by hand.")
+    elif own:
         run(["git", "worktree", "prune"], cwd=repo.path, check=False)  # deleted by hand since: drop git's record
-    else:
-        return  # never made (the job stopped before intake accepted it): leave any branch by that name alone
-    run(["git", "branch", "-D", job["branch"]], cwd=repo.path, check=False)
+    if own:
+        run(["git", "branch", "-D", branch], cwd=repo.path, check=False)
     job.pop("worktree_left", None)
 
 

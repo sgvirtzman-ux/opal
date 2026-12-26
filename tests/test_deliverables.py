@@ -141,9 +141,13 @@ r = f.job("feedback", j34, "--from-issue", ok=False)
 check("feedback --from-issue refuses when nobody trusted has commented", r.returncode != 0 and "no comments on PROJ-34" in r.stderr, r.stderr)
 r = f.job("advance", j34, "delivered", ok=False)
 check("advance → delivered refuses while the ticket is open", r.returncode != 0 and "still open" in r.stderr, r.stderr)
+wt34, br34 = Path(f.state(j34)["worktree"]), f.state(j34)["branch"]
+(wt34 / "scratch.txt").write_text("not committed\n")
 r = f.job("delivered", "PROJ-34")
 check("job delivered marks it done", f.state(j34)["stage"] == "delivered" and "factory:ready-to-run" not in I["PROJ-34"]["labels"],
       r.stdout + r.stderr)
+check("delivered: the job's own worktree goes, uncommitted file included, with its branch and no warning",
+      not wt34.exists() and not f.git("branch", "--list", br34).strip() and "warning" not in r.stderr, r.stderr)
 srv.shutdown()
 
 # ================= GitHub Issues + GitHub PRs ==================
