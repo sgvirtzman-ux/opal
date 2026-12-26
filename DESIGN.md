@@ -414,6 +414,17 @@ it to its ready status aren't repeated, because someone may have started on it
 since: when an attempt stopped before they were done, the retry prints a warning
 that names the ticket and what to do by hand.
 
+**Cleanup removes only the job's own worktree.** A job can finish without ever
+having made one: intake → spec stopped on a conflict, or never ran, and the job
+was then rejected. Its path is in `job.json` all the same, and what is there may
+be someone's work. So cleanup goes by the same rule as the retry: it removes a
+worktree, uncommitted files included, and deletes the local branch only when git
+lists the job's path on the job's branch. Anything else stays as it is, with a
+warning. A failed removal is tried again on each `job queue` only while git still
+lists the worktree. Git can drop its record and still leave part of the folder,
+and after that it can't remove the rest, so the branch is deleted at once and
+the warning says to delete the folder by hand.
+
 **A job whose ticket leaves the queue is parked.** Closing a ticket or taking
 its `factory` label off mid-job says "not now", but not whether the work
 should be thrown away. So the job moves to `parked`: it gives up its slot and
