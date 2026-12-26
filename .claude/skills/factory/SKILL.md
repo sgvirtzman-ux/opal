@@ -288,15 +288,20 @@ decision:
   the job: stop that job and tell the user route's message. Otherwise run
   `factory/bin/job advance <id> spec`
   (in a workspace it places the job in intake's `REPO`, or the label's; then it
-  comments on the issue, moves a Jira or Linear issue to its in-progress status, and
-  creates the worktree; in a workspace it also files a ticket for each repo
+  creates the worktree, comments on the issue, and moves a Jira or Linear issue
+  to its in-progress status; in a workspace it then files a ticket for each repo
   under intake's `## Other repos`, which the queue picks up as new work). With
-  `tracker.subtasks` (Jira or Linear), it files a sub-task (on Linear, a
-  sub-issue) under the issue instead. From then on, the job's comments, labels
+  `tracker.subtasks` (Jira or Linear), it first files a sub-task (on Linear, a
+  sub-issue) under the issue. From then on, the job's comments, labels
   and moves go on that sub-task, the other repos' parts become sub-tasks too,
   and the issue is left alone. Run `job header` again: it names the sub-task. Go to **spec**. If it prints a warning, pass it on to the user and carry on. If it
   refuses because `REPO` or `## Other repos` names a repo that's missing or
-  isn't a configured repo, resume intake once with the refusal.
+  isn't a configured repo, resume intake once with the refusal. If it refuses
+  because a branch, worktree or folder is in the way (`<id> stays in intake: …
+  Nothing was changed`), stop that job and give the user the message: never
+  delete, move or reset what it names yourself, and tell no agent to. After any
+  other interruption (a failed fetch, a tracker error, a killed command), run the
+  same `advance` again: it reuses what the last attempt made.
 - `NEEDS-INFO`: `factory/bin/job advance <id> needs-info`. The job waits until
   the author replies.
 - `REJECT`: `factory/bin/job advance <id> rejected`.
