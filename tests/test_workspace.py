@@ -1,7 +1,8 @@
 """Workspace mode: one factory beside several repos, each with its own remote and
 checks; intake's REPO, the label override, branch_format, CRLF checks, a full
-job in git mode with Jira, and splitting an issue that spans repos into tickets."""
-import json, os, shutil, subprocess, sys
+job in git mode with Jira, and splitting an issue that spans repos into tickets,
+also when intake → spec stops part way and is run again."""
+import json, os, shutil, subprocess, sys, threading
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import BASE_ENV, LIB, REPO, Checks, minimal_path, workdir
@@ -338,6 +339,64 @@ check("reject after handoff: the early ticket hears its base change won't merge"
 r = job("reject", j23, stdin="No.\n")
 check("reject: a ticket that was never released gets no heads-up",
       not any("heads-up" in adf_to_text(x["body"]) for x in I[b23["issue"]]["comments"]) and "warning" not in r.stderr, r.stderr)
+
+# Intake → spec stopped among the split tickets, then run again: each part is filed once and noted once.
+TWO_PARTS = "### repo-b: Part B\nB.\n\n### repo-c: Part C\nWAITS: merge\nC.\n"
+def split_job(n):
+    ticket(n, f"Interrupted split {n}")
+    jid = job("create", f"PROJ-{n}").stdout.strip()
+    accept_split(jid, "repo-a", TWO_PARTS)
+    return jid, set(I)
+def split_notes(n):
+    return [t for t in (adf_to_text(c["body"]) for c in I[f"PROJ-{n}"]["comments"]) if "split into other repos" in t]
+def names_both(jid, n, before):
+    """One ticket per part, each recorded once, and one comment naming both."""
+    parts = {x["repo"]: x["issue"] for x in st(jid)["split_issues"]}
+    notes = split_notes(n)
+    return (st(jid)["stage"] == "spec" and [x["repo"] for x in st(jid)["split_issues"]] == ["repo-b", "repo-c"]
+            and set(I) - before == set(parts.values()) and [I[k]["summary"] for k in parts.values()] == ["Part B", "Part C"]
+            and len(notes) == 1 and f"`repo-b`: {parts['repo-b']}" in notes[0]
+            and f"`repo-c`: {parts['repo-c']} (queued once this ticket merges)" in notes[0])
+def killed_at_link(jid, skip):
+    """`advance <jid> spec`, killed while it links the split ticket after `skip` others."""
+    return fj.kill_at([str(wsroot / "factory/bin/job"), "advance", jid, "spec"], env,
+                      method="POST", path="/rest/api/3/issueLink", skip=skip)
+
+j30, before = split_job(30)
+there = killed_at_link(j30, 0)
+check("split killed after the first part: that ticket is saved, the job is in intake and nothing is noted",
+      there and st(j30)["stage"] == "intake" and [x["repo"] for x in st(j30)["split_issues"]] == ["repo-b"]
+      and len(set(I) - before) == 1 and not split_notes(30), (there, st(j30)))
+r = job("advance", j30, "spec", ok=False)
+check("the retry files only the second part, and one comment names both", r.returncode == 0 and names_both(j30, 30, before)
+      and st(j30)["splits_noted"] is True, (r.stderr, st(j30), split_notes(30)))
+
+j31, before = split_job(31)
+there = killed_at_link(j31, 1)
+check("split killed with both parts filed: both are saved, nothing is noted",
+      there and len(st(j31)["split_issues"]) == 2 and not split_notes(31), (there, st(j31)))
+r = job("advance", j31, "spec", ok=False)
+check("the retry files nothing and posts the comment", r.returncode == 0 and names_both(j31, 31, before),
+      (r.stderr, st(j31), split_notes(31)))
+
+# After that comment nothing else calls out, so the last step fails instead: while the comment is held,
+# intake.md becomes a folder, which the sync before the final save can't read.
+j32, before = split_job(32)
+intake, aside = jd(j32) / "intake.md", jd(j32) / "aside.md"
+arrived, release = threading.Event(), threading.Event()
+fj.STATE["faults"] = [{"method": "POST", "path": "/rest/api/3/issue/PROJ-32/comment", "skip": 1, "hold": (arrived, release)}]
+p = subprocess.Popen([str(wsroot / "factory/bin/job"), "advance", j32, "spec"], env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+there = arrived.wait(60)
+intake.rename(aside); intake.mkdir()
+release.set(); code = p.wait()
+intake.rmdir(); aside.rename(intake)
+check("failed after the split comment: it's posted and splits_noted is saved, the job is in intake",
+      there and code != 0 and st(j32)["stage"] == "intake" and st(j32).get("splits_noted") is True
+      and len(split_notes(32)) == 1, (there, code, st(j32)))
+r = job("advance", j32, "spec", ok=False)
+check("the retry files nothing and posts no second comment", r.returncode == 0 and names_both(j32, 32, before),
+      (r.stderr, st(j32), split_notes(32)))
 (wsroot / "factory/config.json").write_text(json.dumps(cfg, indent=2))
 
 srv.shutdown()

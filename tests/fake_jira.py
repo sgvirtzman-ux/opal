@@ -1,5 +1,5 @@
 """Minimal fake of the Jira Cloud REST v3 endpoints factory/lib/tracker.py uses."""
-import base64, json, re, sys, threading
+import base64, json, os, re, signal, subprocess, sys, threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -275,6 +275,17 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self): self.route("GET")
     def do_POST(self): self.route("POST")
     def do_PUT(self): self.route("PUT")
+
+def kill_at(cmd, env, **fault):
+    """Run cmd and SIGKILL it while the request `fault` matches (see STATE["faults"]) is held. Returns whether it
+    got that far. The held request is carried out afterwards, as Jira would."""
+    arrived, release = threading.Event(), threading.Event()
+    STATE.setdefault("faults", []).append(dict(fault, hold=(arrived, release)))
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    got_there = arrived.wait(60)
+    os.killpg(p.pid, signal.SIGKILL); p.wait()
+    release.set()
+    return got_there
 
 def serve():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

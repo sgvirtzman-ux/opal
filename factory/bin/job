@@ -69,6 +69,10 @@ Usage:
                                  With tracker.subtasks (Jira or Linear), intake → spec opens the
                                  sub-task (Linear: sub-issue) the job is tracked on from then on (and
                                  files the other repos' parts as sub-tasks of the same issue).
+                                 intake → spec can be run again after a failure part way: it reuses the
+                                 worktree, sub-task, comment and tickets the last attempt left, and refuses,
+                                 changing nothing, when a branch, worktree or folder in its way isn't
+                                 clearly this job's.
                                  When the ticket of a job in a running stage was closed or lost the queue
                                  label, the job is parked instead of moved: it keeps its work, holds no slot,
                                  and prints `parked` with the stage it resumes from
@@ -1518,14 +1522,21 @@ RELEASE_NOTE = {"handoff": "this ticket's branch is ready for a pull request", "
 def file_splits(job, parts):
     """File one ticket per other repo, labeled `<queue>:<repo>`, and `<queue>` too
     unless it waits for this job (see split_release). Never blocks the job: a
-    ticket that can't be filed is named on the issue and printed as a warning."""
+    ticket that can't be filed is named on the issue and printed as a warning.
+    Each ticket is saved as soon as it's filed, and `splits_noted` once the issue
+    lists them, so a move that's run again files and says nothing twice."""
+    if job.get("splits_noted"):
+        return
     t = tracker()
     original = section(job_dir(job["id"]) / "issue.md", "Body") or "> (empty)"
     sub = subtasks_on()  # each part is a sub-task of the same issue, not a ticket of its own
     src_url = job.get("ticket_url") or job["issue_url"]
     job["split_issues"] = job.get("split_issues") or []
-    filed, failed = [], []
+    done = {split["repo"] for split in job["split_issues"]}
+    failed = []
     for part in parts:
+        if part["repo"] in done:
+            continue
         release = split_release(job, part["waits"])
         when = {"now": "",
                 "handoff": f"It builds on {track_ref(job)}'s change, so it waits until that branch passes the "
@@ -1545,7 +1556,7 @@ def file_splits(job, parts):
             continue
         job["split_issues"].append({"repo": part["repo"], "issue": new, "ref": t.ref(new), "subtask": sub,
                                     "waits": release != "now", "release": release, "queued": release == "now"})
-        filed.append((part, t.ref(new), release))
+        save(job)
         if sub:
             continue  # a sub-task belongs to the issue already, and starts in its ready status
         tracker_step(job, f"{t.ref(new)} wasn't linked", lambda j: t.relate(new, j["issue"]))
@@ -1554,12 +1565,18 @@ def file_splits(job, parts):
     lines = ["### Factory: split into other repos", "",
              f"This ticket builds in `{job['repo']}`. The other repos' parts have their own "
              + (f"{t.subtask_noun}s:" if sub else "tickets:"), ""]
-    for part, ref, release in filed:
-        lines.append(f"- `{part['repo']}`: {ref}" + (f" (queued once {RELEASE_NOTE[release]})" if release != "now" else ""))
+    for split in job["split_issues"]:
+        lines.append(f"- `{split['repo']}`: {split['ref']}"
+                     + (f" (queued once {RELEASE_NOTE[split['release']]})" if split["release"] != "now" else ""))
     for part, why in failed:
         lines.append(f"- `{part['repo']}`: couldn't be filed, so file it by hand ({why})")
         print(f"job: warning: {job['id']}: no ticket filed for {part['repo']}: {why}", file=sys.stderr)
-    tracker_step(job, "the split wasn't noted on the issue", lambda j: t.comment(track(j), "\n".join(lines)))
+
+    def note(j):
+        t.comment(track(j), "\n".join(lines))
+        j["splits_noted"] = True
+        save(j)
+    tracker_step(job, "the split wasn't noted on the issue", note)
 
 
 def queue_waiting_splits(job, event):
@@ -1630,6 +1647,56 @@ def open_subtask(job):
     job["pr_title_prefix"], job["pr_link_line"] = t.pr_link({"id": key, "url": job["ticket_url"]})
     job["branch"] = branch_name(job["id"], {"ref": key, "title": job["title"]})
     save(job)
+
+
+def registered_worktrees(repo):
+    """The repo's worktrees, the main checkout first, as `git worktree list --porcelain` gives them: a dict each,
+    with `worktree` (its path) and, where they apply, `branch` (a full ref), `detached`, `locked` and `prunable`."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=repo.path).stdout
+    return [dict(line.partition(" ")[::2] for line in entry.splitlines()) for entry in out.strip().split("\n\n")]
+
+
+def open_worktree(job):
+    """Create the job's worktree on its branch, or reuse what an earlier attempt at this move left. Anything else
+    in the way is a conflict: it stops the move and is left as it is, for a person to sort out."""
+    repo = repo_of(job)
+    run(["git", "fetch", "origin", repo.base], cwd=repo.path)
+    path, branch, ref = Path(job["worktree"]), job["branch"], f"refs/heads/{job['branch']}"
+
+    def conflict(what):
+        raise Refused(f"{job['id']} stays in intake: {what}. Nothing was changed. Once that's resolved, run "
+                      f"`factory/bin/job advance {job['id']} spec` again")
+
+    trees = registered_worktrees(repo)
+    here = next((t for t in trees if Path(t["worktree"]).resolve() == path.resolve()), None)
+    if here:
+        at = f"the worktree at {job['worktree']}"
+        if here.get("branch") != ref:
+            on = f"on branch {here['branch'].removeprefix('refs/heads/')}" if "branch" in here else "on no branch"
+            conflict(f"{at} is {on}, not on this job's branch {branch}")
+        if "locked" in here:
+            conflict(f"{at}, on branch {branch}, is locked, so git may not have finished creating it")
+        if not (path / ".git").exists():  # a plain folder put back at the path isn't the worktree either
+            conflict(f"git lists {at}, on branch {branch}, but its folder is missing or isn't a worktree any more")
+        return
+    elsewhere = next((t for t in trees if t.get("branch") == ref), None)
+    if elsewhere:
+        conflict(f"this job's branch {branch} is checked out in another worktree, at {elsewhere['worktree']}")
+    if os.path.lexists(path):
+        conflict(f"{job['worktree']}, where this job's worktree goes, exists already and isn't a worktree of "
+                 f"{repo.path.as_posix()}")
+    add = ["git", "worktree", "add", "-b", branch, job["worktree"], f"origin/{repo.base}"]
+    if run(["git", "show-ref", "--verify", "--quiet", ref], cwd=repo.path, check=False).returncode == 0:
+        # 0 is yes, 1 is no, anything else is can't tell.
+        on_base = run(["git", "merge-base", "--is-ancestor", ref, f"refs/remotes/origin/{repo.base}"], cwd=repo.path,
+                      check=False).returncode
+        if on_base != 0:
+            conflict(f"a branch named {branch} exists already, and "
+                     + (f"it has commits that aren't on origin/{repo.base}" if on_base == 1 else
+                        f"git couldn't tell whether its commits are on origin/{repo.base}"))
+        add = ["git", "worktree", "add", job["worktree"], branch]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run(add, cwd=repo.path)
 
 
 def fence(text):
@@ -1820,20 +1887,21 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
             title += f" (risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'}{repo_note}{kind_note})"
             if subtasks_on():
                 open_subtask(job)
-        # On a sub-task once intake accepts; NEEDS-INFO and REJECT go on the issue, which has no sub-task yet.
-        tracker().comment(track(job), f"{title}\n\n{intake_body()}")
-        if stage == "needs-info":
-            tracker().add_label(job["issue"], LABELS["needs_info"])
-        elif stage == "rejected":
-            tracker().remove_labels(job["issue"], [LABELS["queue"]])
-        else:
+            # Each step from here on can be run again: a move that stopped part way is retried as a whole.
+            open_worktree(job)
+            if not job.get("accept_posted"):
+                tracker().comment(track(job), f"{title}\n\n{intake_body()}")
+                job["accept_posted"] = True
+                save(job)
             tracker_step(job, f"{track_ref(job)} wasn't moved to its in-progress status", tracker().on_started)
-            repo = repo_of(job)
-            run(["git", "fetch", "origin", repo.base], cwd=repo.path)
-            Path(job["worktree"]).parent.mkdir(parents=True, exist_ok=True)
-            run(["git", "worktree", "add", "-b", job["branch"], job["worktree"], f"origin/{repo.base}"], cwd=repo.path)
             if splits:
                 file_splits(job, splits)
+        else:  # on the issue: it has no sub-task yet
+            tracker().comment(track(job), f"{title}\n\n{intake_body()}")
+            if stage == "needs-info":
+                tracker().add_label(job["issue"], LABELS["needs_info"])
+            else:
+                tracker().remove_labels(job["issue"], [LABELS["queue"]])
 
     elif old == "needs-info":
         require_slot(job["id"])
