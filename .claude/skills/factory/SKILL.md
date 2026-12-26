@@ -338,6 +338,11 @@ or `GATE: BUSY`.
   again. If it prints BUSY a second time in a row, stop this job for the run
   and tell the user another checks run has held its worktree past the
   timeout. The job stays in `gate` and resumes next run.
+- No `GATE:` line and exit 2: the gate couldn't run (it couldn't take its
+  lock, or a setup error) and wrote nothing. This is neither FAIL nor BUSY:
+  don't advance the job, resume the builder or rerun the gate. Stop this job
+  for the run and tell the user the error on stderr. The job stays in `gate`
+  and resumes next run.
 
 **review.** Spawn every reviewer in `job.json` `agents.reviewers` **in one
 message**, so they run in parallel: `subagent_type` `reviewer-<r>`, model from
@@ -411,7 +416,10 @@ CHANGES never send a job back or hold it from approval. Below, `<advisory>` is
   worktree past the timeout), nothing escalated, pushed or merged: run
   `factory/bin/job merge <id>` again. If it is busy twice in a row, stop
   this job for the run and tell the user; it stays in `merging` and resumes
-  next run. A job with deliverable
+  next run. When it fails saying the merge gate couldn't run, nothing was
+  escalated, pushed or merged either: don't rerun it. Stop this job for the
+  run and tell the user the error; it stays in `merging` and resumes next
+  run. A job with deliverable
   files never merges here: `merge` checks the files are the ones the last
   round reviewed, attaches them to the ticket (Jira, Linear) or posts them in a
   comment (GitHub Issues), and ends in `handoff`. For `both` it first syncs,
