@@ -341,7 +341,8 @@ as a nudge; the gate is still what decides. Checks runs in one worktree take
 turns on a lock, so the hook, the builder's `gate --try` and the
 orchestrator's gate never break each other's install step. A run that times
 out waiting reports `GATE: BUSY`, which the orchestrator reruns without
-spending a round.
+spending a round. A lock error other than another run holding the lock stops
+the gate with exit 2, and is judged neither FAIL nor BUSY.
 
 **Agents judge what scripts can't.** Reviewers don't re-run the test suite;
 they read the diff for correctness, scope, security, UX and visual fit.

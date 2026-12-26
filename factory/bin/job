@@ -124,6 +124,7 @@ id means its latest job: a reopened issue has one job per time it was built.
 """
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -148,19 +149,33 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 try:  # job.json locks: flock on macOS and Linux, msvcrt on Windows
     import fcntl
 
-    def lock_file(f):
+    def wait_for_lock(f):
         fcntl.flock(f, fcntl.LOCK_EX)
 except ImportError:
     import msvcrt
     import time
 
-    def lock_file(f):
+    def wait_for_lock(f):
         while True:
             try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                 return
-            except OSError:  # LK_LOCK gives up after ~10s; keep waiting like flock
-                time.sleep(0.5)
+            except OSError as e:
+                # Not LK_LOCK, which reports nearly every failure as the same errno. With LK_NBLCK, Windows reports
+                # a held lock as EACCES and most other failures (EINVAL, EBADF) as something else. A few others
+                # arrive as EACCES too (access denied, a locked or write-protected drive), so those still wait.
+                if e.errno != errno.EACCES:
+                    raise
+            time.sleep(0.5)
+
+
+def lock_file(f):
+    """Lock f, waiting for as long as another process holds it. Any other lock error is Refused."""
+    try:
+        wait_for_lock(f)
+    except OSError as e:
+        raise Refused(f"can't lock {f.name}: {e}") from e
+
 
 ROOT = Path(__file__).resolve().parents[2]  # the repo, or the workspace that holds the repos
 FACTORY = ROOT / "factory"
@@ -342,8 +357,13 @@ def load(job_id):
     if not path.exists():
         die(f"no job {job_id}")
     if job_id not in _locks:
-        _locks[job_id] = open(job_dir(job_id) / ".lock", "w", encoding="utf-8")
-        lock_file(_locks[job_id])
+        f = open(job_dir(job_id) / ".lock", "w", encoding="utf-8")
+        try:
+            lock_file(f)
+        except Refused:
+            f.close()
+            raise
+        _locks[job_id] = f
     text = path.read_text(encoding="utf-8")
     _on_disk[job_id] = json.loads(text)
     return json.loads(text)
@@ -2712,6 +2732,9 @@ def cmd_merge(job):
         print(f"{job['id']}: merging: the merge gate is busy (another checks run holds the worktree); "
               f"run factory/bin/job merge {job['id']} again")
         return
+    if gate.returncode == 2:  # it couldn't run (a lock error, a setup error), so it judged nothing
+        raise Refused(f"{job['id']} stays in merging: the merge gate couldn't run, so nothing was pushed or merged. "
+                      f"Fix this, then run factory/bin/job merge {job['id']} again:\n{gate.stderr.strip()}")
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {b}. "
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}", "merge-failed")

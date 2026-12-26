@@ -135,7 +135,10 @@ start once the gate passes.
 Run it in the foreground and wait for its verdict before you end your turn.
 Never start it in the background (no `run_in_background`, no `&`): your stop
 hook runs the same checks in the same worktree. If it prints `GATE: BUSY`,
-another checks run is using your worktree; run it again.
+another checks run is using your worktree; run it again. If it prints no
+`GATE:` line and a `gate: can't lock` error, that says nothing about your code.
+Don't change code for it or keep retrying: quote the error in build.md and
+finish. The orchestrator's gate reports it to the user.
 
 Then verify every acceptance criterion and record the evidence in build.md: the
 command you ran and its result, or what the page showed.
