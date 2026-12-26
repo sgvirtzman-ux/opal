@@ -301,7 +301,8 @@ decision:
   Nothing was changed`), stop that job and give the user the message: never
   delete, move or reset what it names yourself, and tell no agent to. After any
   other interruption (a failed fetch, a tracker error, a killed command), run the
-  same `advance` again: it reuses what the last attempt made.
+  same `advance` again once: it reuses what the last attempt made. If that fails
+  too, stop that job and give the user the message.
 - `NEEDS-INFO`: `factory/bin/job advance <id> needs-info`. The job waits until
   the author replies.
 - `REJECT`: `factory/bin/job advance <id> rejected`.

@@ -409,7 +409,10 @@ since it may be someone's work. What was said on the ticket is remembered in
 and `splits_noted` for the list of split tickets, which are themselves saved
 one by one. A saved flag works the same on every tracker, where searching the
 comments for an earlier one wouldn't. The move to the in-progress status has
-no flag, because repeating it does no harm.
+no flag, because repeating it does no harm. Linking a split ticket and moving
+it to its ready status aren't repeated, because someone may have started on it
+since: when an attempt stopped before they were done, the retry prints a warning
+that names the ticket and what to do by hand.
 
 **A job whose ticket leaves the queue is parked.** Closing a ticket or taking
 its `factory` label off mid-job says "not now", but not whether the work
