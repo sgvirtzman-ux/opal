@@ -1524,7 +1524,9 @@ def file_splits(job, parts):
     unless it waits for this job (see split_release). Never blocks the job: a
     ticket that can't be filed is named on the issue and printed as a warning.
     Each ticket is saved as soon as it's filed, and `splits_noted` once the issue
-    lists them, so a move that's run again files and says nothing twice."""
+    lists them, so a move that's run again files and says nothing twice. Linking
+    a ticket and moving it to its ready status aren't run again, since someone may
+    have started it by then: one stopped before `settled` was saved gets a warning."""
     if job.get("splits_noted"):
         return
     t = tracker()
@@ -1533,6 +1535,15 @@ def file_splits(job, parts):
     src_url = job.get("ticket_url") or job["issue_url"]
     job["split_issues"] = job.get("split_issues") or []
     done = {split["repo"] for split in job["split_issues"]}
+    ready = getattr(t, "ready_status", None)  # GitHub has none: its queue is the label alone
+    for split in job["split_issues"]:
+        if split["settled"]:
+            continue
+        by_hand = f"link it to {issue_ref(job)} by hand if it isn't linked"
+        if split["release"] == "now" and ready:
+            by_hand += f", and move it to {ready} by hand if nobody has yet: the factory doesn't pick it up before that"
+        print(f"job: warning: {job['id']}: {split['ref']}, the ticket for {split['repo']}, was filed by an earlier "
+              f"attempt that stopped before setting it up. Check it: {by_hand}", file=sys.stderr)
     failed = []
     for part in parts:
         if part["repo"] in done:
@@ -1555,13 +1566,16 @@ def file_splits(job, parts):
             failed.append((part, str(e)))
             continue
         job["split_issues"].append({"repo": part["repo"], "issue": new, "ref": t.ref(new), "subtask": sub,
-                                    "waits": release != "now", "release": release, "queued": release == "now"})
+                                    "waits": release != "now", "release": release, "queued": release == "now",
+                                    "settled": sub})
         save(job)
         if sub:
             continue  # a sub-task belongs to the issue already, and starts in its ready status
         tracker_step(job, f"{t.ref(new)} wasn't linked", lambda j: t.relate(new, j["issue"]))
         if release == "now":
             tracker_step(job, f"{t.ref(new)} isn't ready for the queue", lambda j: t.make_ready(new))
+        job["split_issues"][-1]["settled"] = True  # done, or already warned about
+        save(job)
     lines = ["### Factory: split into other repos", "",
              f"This ticket builds in `{job['repo']}`. The other repos' parts have their own "
              + (f"{t.subtask_noun}s:" if sub else "tickets:"), ""]

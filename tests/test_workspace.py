@@ -370,6 +370,14 @@ check("split killed after the first part: that ticket is saved, the job is in in
 r = job("advance", j30, "spec", ok=False)
 check("the retry files only the second part, and one comment names both", r.returncode == 0 and names_both(j30, 30, before)
       and st(j30)["splits_noted"] is True, (r.stderr, st(j30), split_notes(30)))
+def setup_warnings(r):
+    return [l for l in r.stderr.splitlines() if l.startswith("job: warning:") and "stopped before setting it up" in l]
+b30, c30 = split(j30, "repo-b")["ref"], split(j30, "repo-c")["ref"]
+w = setup_warnings(r)
+check("the retry warns about the first ticket only: what to link and which status to move it to, by hand",
+      len(w) == 1 and f"{b30}, the ticket for repo-b" in w[0] and "link it to PROJ-30 by hand" in w[0]
+      and "move it to Sprint Ready by hand" in w[0] and c30 not in r.stderr, r.stderr)
+check("the retry doesn't move that ticket itself", I[b30]["status"] == "Open", I[b30]["status"])
 
 j31, before = split_job(31)
 there = killed_at_link(j31, 1)
@@ -378,6 +386,10 @@ check("split killed with both parts filed: both are saved, nothing is noted",
 r = job("advance", j31, "spec", ok=False)
 check("the retry files nothing and posts the comment", r.returncode == 0 and names_both(j31, 31, before),
       (r.stderr, st(j31), split_notes(31)))
+w = setup_warnings(r)
+check("it warns about the second ticket only: the link, and no move, since that one waits for the merge",
+      len(w) == 1 and f"{split(j31, 'repo-c')['ref']}, the ticket for repo-c" in w[0] and "link it to PROJ-31 by hand" in w[0]
+      and "move it to" not in w[0] and I[split(j31, "repo-b")["ref"]]["status"] == "Sprint Ready", r.stderr)
 
 # After that comment nothing else calls out, so the last step fails instead: while the comment is held,
 # intake.md becomes a folder, which the sync before the final save can't read.
@@ -395,7 +407,8 @@ check("failed after the split comment: it's posted and splits_noted is saved, th
       there and code != 0 and st(j32)["stage"] == "intake" and st(j32).get("splits_noted") is True
       and len(split_notes(32)) == 1, (there, code, st(j32)))
 r = job("advance", j32, "spec", ok=False)
-check("the retry files nothing and posts no second comment", r.returncode == 0 and names_both(j32, 32, before),
+check("the retry files nothing, posts no second comment and has nothing to warn about",
+      r.returncode == 0 and names_both(j32, 32, before) and "warning" not in r.stderr,
       (r.stderr, st(j32), split_notes(32)))
 (wsroot / "factory/config.json").write_text(json.dumps(cfg, indent=2))
 
