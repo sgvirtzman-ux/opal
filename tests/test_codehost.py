@@ -4,7 +4,7 @@ the factory opens, escalates and merges the PR, and waits for a merge queue. The
 spec hold (config.json `spec_hold`), also in GitHub mode: a spec that lists
 product decisions parks before any build until the operator approves it or
 sends it back."""
-import hashlib, json, os, re, signal, subprocess, sys, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, LIB, Checks, minimal_path, workdir
@@ -158,6 +158,91 @@ check("rejected at intake: a branch with the job's name is left alone",
 def ticket(n, title):
     I[f"PROJ-{n}"] = {"summary": title, "labels": ["factory"], "status": "Sprint Ready", "description": desc, "comments": []}
     return f"PROJ-{n}"
+
+# ---- Cleanup removes the job's own worktree, and nothing else that is at its path by then.
+def handed_off(n, title):
+    """A job in handoff, with an uncommitted file in its worktree. Returns its id, worktree and branch."""
+    jid = f.to_handoff_ready(ticket(n, title), title, f"own{n}.txt")
+    f.job("merge", jid)
+    s = f.state(jid)
+    (Path(s["worktree"]) / "scratch.txt").write_text("not committed\n")
+    return jid, Path(s["worktree"]), s["branch"]
+def flagged(n, title):
+    """A merged job whose locked worktree couldn't be removed; unlocked again since."""
+    jid, wt, br = handed_off(n, title)
+    f.git("worktree", "lock", str(wt)); f.job("merged", jid); f.git("worktree", "unlock", str(wt))
+    assert f.state(jid)["worktree_left"] is True
+    return jid, wt, br
+has_branch = lambda br: bool(f.git("branch", "--list", br).strip())
+listed = lambda wt: f"worktree {wt}\n" in f.git("worktree", "list", "--porcelain")
+warnings = lambda r: [l for l in r.stderr.splitlines() if l.startswith("job: warning:")]
+
+for n, stage, cmd, reason in ((20, "merged", "merged", None), (21, "rejected", "reject", "No.\n")):
+    jid, wt, br = handed_off(n, f"Own {stage}")
+    r = f.job(cmd, jid, stdin=reason)
+    check(f"{stage}: the job's own worktree goes, uncommitted file included, with its branch and no warning",
+          f.state(jid)["stage"] == stage and not wt.exists() and not listed(wt) and not has_branch(br) and not warnings(r),
+          (f.state(jid), r.stderr))
+
+jid, wt, br = flagged(22, "Replaced since")
+f.git("worktree", "remove", "--force", str(wt))
+f.git("worktree", "add", "-q", "-b", "someone-elses", str(wt), "origin/main")
+(wt / "notes.txt").write_text("mine\n")
+r = f.job("queue")
+check("retry with someone else's worktree at the path: it, its file and every branch stay, no warning, mark cleared",
+      listed(wt) and (wt / "notes.txt").read_text() == "mine\n" and has_branch("someone-elses") and has_branch(br)
+      and not warnings(r) and "worktree_left" not in f.state(jid), (r.stderr, f.state(jid)))
+
+jid, wt, br = flagged(23, "Deleted by hand")
+shutil.rmtree(wt)
+was_listed = listed(wt)
+r = f.job("queue")
+check("retry after the folder was deleted by hand: git's record and the branch go, mark cleared",
+      was_listed and not listed(wt) and not has_branch(br) and not warnings(r) and "worktree_left" not in f.state(jid),
+      (was_listed, r.stderr, f.state(jid)))
+
+# Git drops its record of a worktree even when it can't delete all of the folder. A stand-in `git` does that
+# (the suite may run as root, whom no permission stops), and can fail to list the worktrees.
+standin = workdir("standin-git") / "git"
+standin.write_text(f"""#!/bin/sh
+real={shutil.which("git")}
+case "$1 $2" in
+"worktree remove")
+    "$real" "$@" || exit
+    mkdir -p "$4" && echo held > "$4/held.txt"
+    echo "error: failed to delete '$4': Permission denied" >&2; exit 255;;
+"worktree list")
+    if [ -n "$NO_LIST" ]; then echo "fatal: can't list" >&2; exit 128; fi;;
+esac
+exec "$real" "$@"
+""")
+standin.chmod(0o755)
+env = f.env
+f.env = dict(env, PATH=f"{standin.parent}{os.pathsep}{env['PATH']}")
+jid, wt, br = handed_off(24, "Half deleted")
+r = f.job("merged", jid, ok=False)
+check("a removal that fails after git dropped its record: job merged, branch gone, no mark",
+      r.returncode == 0 and f.state(jid)["stage"] == "merged" and (wt / "held.txt").exists() and not listed(wt)
+      and not has_branch(br) and "worktree_left" not in f.state(jid), (r.stderr, f.state(jid)))
+w = warnings(r)
+r = f.job("queue")
+check("and one warning names the folder and says to delete it by hand; the next queue is quiet",
+      len(w) == 1 and str(wt) in w[0] and "delete it by hand" in w[0] and "job queue" not in w[0] and not warnings(r),
+      (w, r.stderr))
+
+jid, wt, br = handed_off(25, "Unreadable list")
+f.env["NO_LIST"] = "1"
+r = f.job("merged", jid, ok=False)
+quiet = f.job("queue", ok=False)
+check("git can't list the worktrees: job merged, nothing removed, marked for a later try, one warning",
+      r.returncode == 0 and quiet.returncode == 0 and f.state(jid)["stage"] == "merged" and (wt / "scratch.txt").exists()
+      and has_branch(br) and f.state(jid).get("worktree_left") is True and len(warnings(r)) == 1 and not warnings(quiet),
+      (r.stderr, quiet.stderr, f.state(jid)))
+f.env = env
+f.job("queue")
+check("once it can, the next queue removes the worktree and branch", not wt.exists() and not has_branch(br)
+      and "worktree_left" not in f.state(jid), f.state(jid))
+
 def drop_commit_line(fac, jid):
     p = fac.dir(jid) / "round-1" / "checks.md"
     p.write_text("".join(l for l in p.read_text().splitlines(True) if not l.startswith("COMMIT:")))

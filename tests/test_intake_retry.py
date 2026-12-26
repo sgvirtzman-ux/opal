@@ -4,7 +4,8 @@ a worktree, and every conflict (a branch, folder or worktree that isn't clearly
 the job's), which stops the move and is left as it was. On Jira: killed after the
 comment, a comment that fails, a conflict that leaves the ticket alone, and the
 same with `tracker.subtasks`. The process is really killed, so each retry starts
-from the job.json the script wrote. Split tickets are in test_workspace.py."""
+from the job.json the script wrote. A job that ends while something else holds its
+path leaves that alone. Split tickets are in test_workspace.py."""
 import json, os, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -160,6 +161,75 @@ for n, what, named in (("11", "locked", "is locked"), ("12", "missing its folder
     check(f"7. the job's own worktree, {what}: refused, naming the path; still registered as it was",
           refused(r, j, n, s["worktree"], named) and trees(f) == before, (r.stderr, trees(f)))
 
+# --- cleanup: a job that ends without a worktree of its own leaves what is at its path alone
+def occupied(n, *args):
+    """A job in intake whose path holds a worktree made with `args`, with an untracked file in it. Its id and state."""
+    j = accepted(f, n); s = f.state(j)
+    f.git("worktree", "add", "-q", *args, s["worktree"], "origin/main")
+    (Path(s["worktree"]) / "notes.txt").write_text("mine\n")
+    return j, s
+
+
+def rejections(n):
+    return sum("### Factory: rejected" in c["body"] for c in json.loads(gstate.read_text())["issues"][n]["comments"])
+
+
+def untouched(s, before):
+    """The worktrees git lists and the untracked file are as they were."""
+    return trees(f) == before and (Path(s["worktree"]) / "notes.txt").read_text() == "mine\n"
+
+
+def left_alone(r, s):
+    """stderr has one warning, naming the job, the path and the job's branch."""
+    w = [l for l in r.stderr.splitlines() if l.startswith("job: warning:")]
+    return len(w) == 1 and all(x in w[0] for x in (s["id"], s["worktree"], s["branch"], "doesn't hold this job's worktree"))
+
+
+def needs_info(jid):
+    (f.dir(jid) / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n"
+                                          "## Summary\n- unclear\n\n## Questions\n1. Which?\n")
+    f.job("advance", jid, "needs-info")
+
+
+j, s = occupied("13", "-b", "theirs-13")
+before = trees(f)
+r = f.job("advance", j, "spec", ok=False)
+stopped = refused(r, j, "13", s["worktree"], "theirs-13")
+S = json.loads(gstate.read_text()); S["issues"]["13"]["state"] = "CLOSED"; gstate.write_text(json.dumps(S))
+f.job("queue", "--park")
+parked = f.state(j)["stage"]
+r = f.job("reject", j, stdin="Not now.\n", ok=False)
+check("cleanup: another branch at the path, refused, parked, rejected: that worktree and its file stay, with one warning",
+      stopped and parked == "parked" and untouched(s, before) and left_alone(r, s), (stopped, parked, r.stderr, trees(f)))
+f.job("queue")
+check("cleanup: the rejection completes, with one comment, also after another queue", r.returncode == 0
+      and f.state(j)["stage"] == "rejected" and "worktree_left" not in f.state(j) and rejections("13") == 1
+      and untouched(s, before), (r.returncode, f.state(j), rejections("13")))
+
+j, s = occupied("14", "--detach")
+needs_info(j)
+before = trees(f)
+r = f.job("reject", j, stdin="Not now.\n", ok=False)
+check("cleanup: needs-info, then rejected: a detached worktree at the path stays, with one warning",
+      r.returncode == 0 and f.state(j)["stage"] == "rejected" and untouched(s, before) and left_alone(r, s), (r.stderr, trees(f)))
+
+j = accepted(f, "15"); s = f.state(j)
+Path(s["worktree"]).mkdir(parents=True); (Path(s["worktree"]) / "notes.txt").write_text("mine\n")
+needs_info(j)
+before = trees(f)
+r = f.job("reject", j, stdin="Not now.\n", ok=False)
+check("cleanup: needs-info, then rejected: a plain folder at the path stays, with one warning",
+      r.returncode == 0 and f.state(j)["stage"] == "rejected" and untouched(s, before) and left_alone(r, s), (r.stderr, trees(f)))
+
+j, s = occupied("16", "-b", "theirs-16")
+f.git("branch", s["branch"], foreign)
+before = trees(f)
+(f.dir(j) / "intake.md").write_text("DECISION: REJECT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- no\n")
+r = f.job("advance", j, "rejected", ok=False)
+check("cleanup: rejected at intake with another branch at the path: a separate branch with the job's name stays too",
+      r.returncode == 0 and f.state(j)["stage"] == "rejected" and branch_tip(f, s["branch"]) == foreign
+      and untouched(s, before) and left_alone(r, s), (r.stderr, branch_tip(f, s["branch"]), trees(f)))
+
 # ================= Jira ==================
 print("--- Jira")
 srv = fj.serve()
@@ -207,6 +277,13 @@ r = f.job("advance", j, "spec", ok=False)
 check("3. the retry reaches spec with one ACCEPT comment and one worktree, and moves the ticket to In Progress",
       r.returncode == 0 and f.state(j)["stage"] == "spec" and jaccepts("PROJ-1") == 1 and one_worktree(f, j)
       and I["PROJ-1"]["status"] == "In Progress", (r.stderr, I["PROJ-1"], trees(f)))
+
+# --- cleanup finds the job's own worktree through the link
+s = f.state(j)
+r = f.job("merged", j)
+check("cleanup: with .worktrees a link to another folder, a finished job's own worktree and branch are removed",
+      f.state(j)["stage"] == "merged" and not Path(s["worktree"]).exists() and not one_worktree(f, j)
+      and not branch_tip(f, s["branch"]) and "warning" not in r.stderr, (r.stderr, trees(f)))
 
 # --- 1. the comment itself fails
 j = accepted(f, ticket(2))

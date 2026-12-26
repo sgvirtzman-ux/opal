@@ -410,6 +410,31 @@ r = job("advance", j32, "spec", ok=False)
 check("the retry files nothing, posts no second comment and has nothing to warn about",
       r.returncode == 0 and names_both(j32, 32, before) and "warning" not in r.stderr,
       (r.stderr, st(j32), split_notes(32)))
+
+# With tracker.subtasks a job's path is saved before its worktree is made. A job that stops there and is then
+# rejected leaves what is at the path alone.
+(wsroot / "factory/config.json").write_text(json.dumps(
+    {**cfg, "concurrency": 50, "tracker": {**cfg["tracker"], "subtasks": {}}}, indent=2))
+ticket(40, "Path taken")
+j40 = job("create", "PROJ-40").stdout.strip()
+accept(j40, "repo-a")
+wt40 = wsroot / ".worktrees/repo-a" / j40.split("-")[0]
+git("worktree", "add", "-q", "-b", "someone-elses", str(wt40), "origin/main", cwd=wsroot / "repo-a")
+(wt40 / "notes.txt").write_text("mine\n")
+trees40 = lambda: git("worktree", "list", "--porcelain", cwd=wsroot / "repo-a")
+before = trees40()
+r = job("advance", j40, "spec", ok=False)
+check("sub-tasks: intake → spec stops on another branch's worktree, with the job's path saved",
+      r.returncode != 0 and "someone-elses" in r.stderr and st(j40)["stage"] == "intake"
+      and st(j40)["worktree"] == str(wt40), (r.stderr, st(j40)))
+I["PROJ-40"]["labels"] = []
+job("queue", "--park")
+parked = st(j40)["stage"]
+r = job("reject", j40, stdin="Not now.\n", ok=False)
+check("sub-tasks: parked, then rejected: that worktree, its file and its branch stay",
+      parked == "parked" and r.returncode == 0 and st(j40)["stage"] == "rejected" and trees40() == before
+      and (wt40 / "notes.txt").read_text() == "mine\n" and "doesn't hold this job's worktree" in r.stderr,
+      (parked, r.stderr, st(j40), trees40()))
 (wsroot / "factory/config.json").write_text(json.dumps(cfg, indent=2))
 
 srv.shutdown()
