@@ -11,12 +11,16 @@ __doc__ = """The deterministic gate: does the job's branch pass the repo's check
 
 Usage:
   gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL,
-                           3 on GATE: BUSY (writes nothing)
+                           3 on GATE: BUSY (writes nothing), 2 when it couldn't run
   gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
   gate <job-id> --try      run the same checks and print the verdict; writes nothing;
-                           exit 0 on PASS, 1 on FAIL, 3 on GATE: BUSY
+                           exit 0 on PASS, 1 on FAIL, 3 on GATE: BUSY, 2 when it couldn't run
   gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure,
-                           exit 0 when the worktree is busy (the gate decides)
+                           exit 0 when the worktree is busy or its lock can't be taken (the gate decides)
+
+Exit 2 from the first three means the gate couldn't run: the checks lock failed
+for another reason than another run holding it, bad usage, or a setup error.
+The reason is on stderr, there is no GATE: line, and nothing is written.
 
 The gate runs the job's repo's checks script, kept outside the job's branch
 (factory/checks.sh in a single repo, factory/checks/<repo>.sh in a workspace),
@@ -36,6 +40,7 @@ tell they haven't changed since the round's reviews. A `files` job has no code:
 the gate skips the checks script and fails if the branch has any commits.
 """
 
+import errno
 import fnmatch
 import json
 import subprocess
@@ -65,12 +70,17 @@ except ImportError:
         try:
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
             return True
-        except OSError:
+        except OSError as e:
+            # Windows reports a held lock as EACCES, and most other failures (EINVAL, EBADF) as something else. A few
+            # others arrive as EACCES too (access denied, a locked or write-protected drive), so those still look held.
+            if e.errno != errno.EACCES:
+                raise
             return False
 
 
 def wait_for_lock(f, seconds, waiting):
-    """Lock f, trying about once a second; calls waiting() once if it has to wait. False on timeout."""
+    """Lock f, trying about once a second; calls waiting() once if it has to wait. False on timeout.
+    Raises OSError at once when the lock fails for another reason than another run holding it."""
     deadline = time.monotonic() + seconds
     if try_lock(f):
         return True
@@ -91,6 +101,10 @@ sys.path.insert(0, str(FACTORY / "lib"))
 import deliverables  # noqa: E402
 import shell  # noqa: E402
 import workspace  # noqa: E402
+
+
+class LockError(Exception):
+    """The checks lock failed, and not because another run holds it."""
 
 
 def die(msg):
@@ -141,7 +155,8 @@ def lock_minutes():
 
 
 def run_checks(worktree, repo, job_id):
-    """Run the checks script once the job's checks lock is ours. None when the wait for it timed out."""
+    """Run the checks script once the job's checks lock is ours. None when the wait for it timed out;
+    LockError when the lock itself failed."""
     if not repo.checks.exists():
         die(f"no checks script for {repo.name}: {repo.checks}")
     # Read it ourselves so Windows CRLF line endings can't break bash.
@@ -151,9 +166,14 @@ def run_checks(worktree, repo, job_id):
     except shell.ShellError as e:
         die(str(e))
     minutes = lock_minutes()
-    with open(FACTORY / "jobs" / job_id / "checks.lock", "w", encoding="utf-8") as lock:
-        if not wait_for_lock(lock, minutes * 60, lambda: print(
-                f"gate: another checks run holds {job_id}'s worktree; waiting up to {minutes:g} minutes", file=sys.stderr)):
+    path = FACTORY / "jobs" / job_id / "checks.lock"
+    with open(path, "w", encoding="utf-8") as lock:
+        try:
+            locked = wait_for_lock(lock, minutes * 60, lambda: print(
+                f"gate: another checks run holds {job_id}'s worktree; waiting up to {minutes:g} minutes", file=sys.stderr))
+        except OSError as e:
+            raise LockError(f"can't lock {path}: {e}") from e
+        if not locked:
             return None
         start = time.monotonic()
         res = subprocess.run([bash, "-c", script, str(repo.checks)], cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -190,7 +210,10 @@ def gate(job_id, mode):
     commit = git(worktree, "rev-parse", "HEAD").strip()
     with_code, with_files = deliverables.has_code(job), deliverables.has_files(job)
     protected = protected_changes(worktree, repo) if with_code else []
-    ran = run_checks(worktree, repo, job_id) if with_code else (0, "", 0)
+    try:
+        ran = run_checks(worktree, repo, job_id) if with_code else (0, "", 0)
+    except LockError as e:
+        die(str(e))
     if ran is None:
         where = job_id if mode == "try" else f"{job_id} round {job['round']}"
         print(f"GATE: BUSY ({where}, another checks run has held this worktree for over {lock_minutes():g} minutes)")
@@ -262,7 +285,11 @@ def hook():
         sys.exit(2)
     if not deliverables.has_code(job):
         sys.exit(0)
-    ran = run_checks(job["worktree"], repo, job_id)
+    try:
+        ran = run_checks(job["worktree"], repo, job_id)
+    except LockError as e:  # nothing the builder can fix, so never exit 2 here
+        print(f"gate: {e}, so the stop hook skipped the checks; the gate decides.", file=sys.stderr)
+        sys.exit(0)
     if ran is None:
         print(f"gate: another checks run has held this worktree for over {lock_minutes():g} minutes, "
               "so the stop hook skipped the checks; the gate decides.", file=sys.stderr)
