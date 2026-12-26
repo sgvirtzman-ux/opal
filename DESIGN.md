@@ -530,6 +530,37 @@ To read the property:
 - A failed write only warns, and is not retried. The next stage change or
   `job sync` writes the current state again, so a property can be behind.
 
+**A running factory tells the team floor it is alive.** Tickets say nothing
+when a factory crashes or is stopped, and Jira can't carry a heartbeat: that
+would be a write to every ticket every minute. So with
+`tracker.team_dashboard.heartbeat_url` set (off by default), the session that
+holds the lease posts to the team floor's reader directly:
+
+```
+POST <heartbeat_url>
+x-api-key: <OPAL_HEARTBEAT_KEY, from the environment>
+content-type: application/json
+
+{"factory": "<team_dashboard.factory>", "format": 1, "at": "2026-12-20T18:00:00Z", "stopped": false}
+```
+
+- It rides on the lease. `job lease take` sends one, `job watch` sends one
+  every 50 seconds whatever `queue_poll_seconds` is, and the holder's other
+  commands send one when none went out in the last 30 seconds, after their
+  work is done and their job locks are released. `job lease release` sends the
+  last one, with `"stopped": true`. A session that doesn't hold the lease sends
+  none. The reader calls a factory offline 3 minutes after its last heartbeat,
+  so a lost call or two changes nothing.
+- A crashed run sends no `stopped`: the reader's 3 minutes cover that. So does
+  a run that lost its lease to another session, whose heartbeats take over.
+- One try, a 5-second timeout, no retries, redirects not followed (the key
+  would go with them). A failure is a warning, once per kind for each run:
+  `factory/jobs/heartbeat.json` holds which kinds this run has warned of and
+  when the last heartbeat went out, and `job lease release` removes it.
+- The key is read from the environment for each call and put in one header. It
+  is in no file, warning or ticket; a key a header can't carry is refused
+  without being printed.
+
 ## Guardrails
 
 - Only issues labeled `factory` run, so the label is the trust boundary. On

@@ -279,6 +279,7 @@ pushes and syncing with `main` are plain git in both modes.
   Jira integration for your code host can link them. Issue ids look like `PROJ-12` everywhere:
   `/factory run PROJ-12`.
   Opt in to `tracker.team_dashboard`, and each ticket also carries its job's stage and state for a dashboard your team shares.
+  Add its `heartbeat_url`, and a running factory also tells that dashboard it is alive, so a stopped one doesn't look stuck.
 - **Linear**: the same hand-offs on a Linear team's workflow (`Todo` →
   `In Progress` → `In Review`, or your states), through Linear's GraphQL API
   with a personal API key. Comments and descriptions are Markdown both ways.

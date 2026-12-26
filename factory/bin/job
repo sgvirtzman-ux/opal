@@ -55,6 +55,10 @@ Usage:
                                  are refused
   job lease watcher <task-id>    record the background task id of the run's `job watch` in the lease
   job lease release              give this session's lease up
+                                 With tracker.team_dashboard.heartbeat_url (Jira) and OPAL_HEARTBEAT_KEY in
+                                 the environment, the lease's holder also tells the team floor's reader
+                                 that it is alive: at take, at least every 60 s from `job watch`, after its
+                                 own commands, and with "stopped": true at release. A failure only warns
   job create <issue>             new job for an open `factory` issue; prints the job id. An issue
                                  whose job finished (merged, delivered or rejected) and that was
                                  reopened since gets a new job, linked to the old one. A reopened
@@ -130,7 +134,10 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Windows gives pipes its ANSI code page (cp1252), which can't hold most of
 # Unicode; issue text, agent output and check logs can. Speak UTF-8 instead.
@@ -462,10 +469,13 @@ def refresh_lease(sid, **fields):
 
 def heartbeat():
     """Refresh this session's lease before a command does its work. A failure is only a warning."""
+    global _beat_due
     sid = session_id()
     if sid:
         try:
-            refresh_lease(sid)
+            lease = refresh_lease(sid)
+            if lease and lease["holder"] == sid:
+                _beat_due = lease  # the team floor hears of it once the command is done
         except (Refused, OSError) as e:
             print(f"job: warning: the lease's heartbeat wasn't refreshed: {e}", file=sys.stderr)
 
@@ -609,6 +619,127 @@ def write_team_dashboard():
     for job_id in due:
         write_stage_field(job_id, settings)
         write_property(job_id, settings)
+
+
+# ---- The team floor's heartbeat: tracker.team_dashboard.heartbeat_url --------
+#
+# Tickets can't say that a factory died, so while a run holds the lease it also
+# tells the team floor's reader that it is alive: a POST at every beat of `job
+# watch`, at `job lease take`, and after the holder's own commands when none
+# went out in the last HEARTBEAT_QUIET seconds. `job lease release` sends the
+# last one, with "stopped": true. The reader calls a factory offline 3 minutes
+# after its last heartbeat. The key comes from the environment and goes in one
+# header: never in a file, a warning or a ticket. A failure is only a warning,
+# printed once per kind for each run (heartbeat.json remembers which).
+
+HEARTBEAT = JOBS / "heartbeat.json"
+HEARTBEAT_SECONDS = 50  # `job watch` sends one this often: under the 60 the reader is told to expect
+HEARTBEAT_QUIET = 30  # a command sends none this soon after the last one
+HEARTBEAT_TIMEOUT = 5  # seconds; one try, no retries
+_beat_due = None  # the lease this command refreshed as its holder: a heartbeat is due once it is done
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """The key must not follow a redirect to another address: a 3xx answer is a failure like any other."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def heartbeat_on():
+    raw = dashboard_config()
+    return isinstance(raw, dict) and raw.get("heartbeat_url") is not None
+
+
+def team_heartbeat(lease, stopped=False, quiet=False):
+    """Tell the team floor's reader that the run holding `lease` is alive, or that it stopped. With quiet,
+    send nothing when a heartbeat went out a moment ago. Never raises and never prints the key."""
+    if not heartbeat_on():
+        return
+    key = os.environ.get(trackers.HEARTBEAT_KEY_ENV, "").strip()
+    try:
+        _team_heartbeat(lease, key, stopped, quiet)
+    except Exception as e:  # nothing about a heartbeat may fail a command
+        print(f"job: warning: the team floor's heartbeat failed: {type(e).__name__}", file=sys.stderr, flush=True)
+
+
+def _team_heartbeat(lease, key, stopped, quiet):
+    run = f"{lease['holder']} {lease['started']}"
+    state = {}
+    with contextlib.suppress(OSError, ValueError):
+        state = json.loads(HEARTBEAT.read_text(encoding="utf-8"))
+    if not isinstance(state, dict) or state.get("run") != run or not isinstance(state.get("warned"), list) \
+            or not isinstance(state.get("sent"), (int, float)):
+        state = {"run": run, "sent": 0, "warned": []}
+    before = json.dumps(state)
+
+    def warn(kind, why):
+        if kind in state["warned"]:
+            return
+        state["warned"].append(kind)
+        why = " ".join(str(why).split())
+        if key:
+            why = why.replace(key, "***")
+        print(f"job: warning: the team floor's heartbeat wasn't sent: {why} (the run goes on; this warning isn't "
+              "repeated during it)", file=sys.stderr, flush=True)
+
+    name = trackers.HEARTBEAT_KEY_ENV
+    try:
+        settings = trackers.team_dashboard(dashboard_config())
+    except trackers.TrackerError as e:
+        settings = None
+        warn("settings", e)
+    if settings is None:
+        pass
+    elif not key:
+        warn("no-key", f"config.json tracker.team_dashboard.heartbeat_url is set, but {name} isn't in the "
+                       "environment; the team floor's admin issues the key")
+    elif not re.fullmatch(r"[!-~]+", key):
+        warn("bad-key", f"{name} holds a space or a character a header can't carry")
+    elif quiet and not stopped and 0 <= time.time() - state["sent"] < HEARTBEAT_QUIET:
+        return
+    else:
+        state["sent"] = time.time()
+        body = {"factory": settings["factory"], "format": 1, "at": now(), "stopped": bool(stopped)}
+        req = Request(settings["heartbeat_url"], data=json.dumps(body).encode("utf-8"), method="POST",
+                      headers={"x-api-key": key, "content-type": "application/json"})
+        try:
+            with build_opener(_NoRedirect).open(req, timeout=HEARTBEAT_TIMEOUT) as res:
+                res.read()
+        except HTTPError as e:
+            e.close()
+            warn(f"http-{e.code}", {
+                400: "the reader couldn't read it (400)",
+                401: f"the reader refused the key (401): {name} is wrong or revoked, or was issued for another "
+                     f"factory name than {settings['factory']!r}",
+                503: "the reader can't check keys right now (503)",
+            }.get(e.code, f"the reader answered {e.code}"))
+        except (OSError, HTTPException) as e:  # OSError: no connection, a timeout; HTTPException: half an answer
+            reason = getattr(e, "reason", None) or e
+            warn("no-answer", f"no answer from {settings['heartbeat_url']}: {reason or type(e).__name__}")
+    if json.dumps(state) != before or not HEARTBEAT.exists():
+        with contextlib.suppress(OSError):  # then a warning may repeat, which is all
+            tmp = HEARTBEAT.with_name(f"heartbeat.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(state) + "\n", encoding="utf-8")
+            try:
+                until_allowed(lambda: tmp.replace(HEARTBEAT))
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                raise
+
+
+def send_due_heartbeat():
+    """After a command of the lease's holder: let go of its job locks first, so a slow reader holds up nobody."""
+    global _beat_due
+    lease, _beat_due = _beat_due, None
+    if lease is None or not heartbeat_on():
+        return
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
+    for f in _locks.values():
+        f.close()
+    _locks.clear()
+    team_heartbeat(lease, quiet=True)
 
 
 def write_stage_field(job_id, settings):
@@ -2345,6 +2476,17 @@ def cmd_watch(ignore, idle=False):
     warned = set()
     sid = session_id()
     held = None  # whether this session held the lease as the watcher started; None until it could be read
+    beat = heartbeat_on()  # tracker.team_dashboard.heartbeat_url: also tell the team floor the run is alive
+    next_beat = start
+    every = HEARTBEAT_SECONDS
+    test_beat = os.environ.get("FACTORY_TEST_HEARTBEAT_SECONDS")  # test only, as FACTORY_TEST_POLL_SECONDS
+    if test_beat:
+        try:
+            every = float(test_beat)
+        except ValueError:
+            every = 0
+        if not every > 0:
+            die(f"FACTORY_TEST_HEARTBEAT_SECONDS must be a positive number of seconds, not {test_beat}")
 
     def warn(line):  # once, not every poll
         if line not in warned:
@@ -2352,7 +2494,7 @@ def cmd_watch(ignore, idle=False):
             print(line, file=sys.stderr, flush=True)
 
     def refresh():
-        nonlocal held
+        nonlocal held, next_beat
         if not sid or held is False:
             return
         try:
@@ -2364,10 +2506,16 @@ def cmd_watch(ignore, idle=False):
         if not mine and (held or lease and not stale(lease)):
             die(f"watch: {lease_holder(lease) if lease else 'the lease this session held was released'}", code=3)
         held = mine
+        if beat and mine and time.monotonic() >= next_beat:
+            next_beat = time.monotonic() + every
+            team_heartbeat(lease)
 
     def wait_until(when):
         while time.monotonic() < when:
-            time.sleep(max(0, min(when - time.monotonic(), poll, LEASE_BEAT_SECONDS)))
+            nap = min(when - time.monotonic(), poll, LEASE_BEAT_SECONDS)
+            if beat and held:
+                nap = min(nap, next_beat - time.monotonic())  # wake for the team floor's heartbeat too
+            time.sleep(max(0.05, nap))
             refresh()
 
     refresh()
@@ -2442,7 +2590,8 @@ def cmd_lease_take(watch):
     if old and old["holder"] != sid:
         print(f"job: warning: took over a stale lease: session {old['holder']} on {old['host']} last refreshed it at "
               f"{old['heartbeat']}", file=sys.stderr)
-    print(f"LEASE: TAKEN watch={'on' if watch else 'off'}")
+    print(f"LEASE: TAKEN watch={'on' if watch else 'off'}", flush=True)
+    team_heartbeat(lease)
 
 
 def cmd_lease_watcher(task_id):
@@ -2462,7 +2611,10 @@ def cmd_lease_release():
             return
         require(lease["holder"] == sid, f"not released: {lease_holder(lease)}")
         until_allowed(LEASE.unlink)
-    print("LEASE: RELEASED")
+    print("LEASE: RELEASED", flush=True)
+    team_heartbeat(lease, stopped=True)
+    with contextlib.suppress(OSError):
+        HEARTBEAT.unlink(missing_ok=True)
 
 
 def cmd_advance(job, stage, reviewer_failed=False):
@@ -2924,3 +3076,4 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     finally:  # also when the command failed after it saved a stage change
         write_team_dashboard()
+        send_due_heartbeat()

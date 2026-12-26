@@ -49,7 +49,7 @@ import uuid
 from datetime import datetime
 from http.client import HTTPException
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 MARKER = "<!-- factory -->"  # GitHub: first line of every factory comment
@@ -144,7 +144,7 @@ def load(config, repo):
 
 def team_dashboard(raw):
     """config.json `tracker.team_dashboard` checked, with its defaults: {"factory", "stage_field", "property",
-    "include_cost"}. A TrackerError names the key that's wrong."""
+    "include_cost", "heartbeat_url"}. A TrackerError names the key that's wrong."""
     where = "config.json tracker.team_dashboard"
     if not isinstance(raw, dict):
         raise TrackerError(f"{where} must be an object, not {json.dumps(raw)}")
@@ -152,7 +152,7 @@ def team_dashboard(raw):
                if raw.get(k) is None or isinstance(raw[k], str) and not raw[k].strip()]
     if missing:
         raise TrackerError(f"{where} is missing {', '.join(missing)}")
-    settings = {"property": "opal.factory.job", "include_cost": True, **raw}
+    settings = {"property": "opal.factory.job", "include_cost": True, "heartbeat_url": None, **raw}
     for key in ("factory", "stage_field"):
         if not isinstance(settings[key], str):
             raise TrackerError(f"{where}.{key} must be a string, not {json.dumps(settings[key])}")
@@ -166,7 +166,27 @@ def team_dashboard(raw):
                            f"`.`, `_` and `-`, at most 255 characters, not {json.dumps(prop)}")
     if not isinstance(settings["include_cost"], bool):
         raise TrackerError(f"{where}.include_cost must be true or false, not {json.dumps(settings['include_cost'])}")
-    return {k: settings[k] for k in ("factory", "stage_field", "property", "include_cost")}
+    url = settings["heartbeat_url"]
+    if url is not None and not _heartbeat_url_ok(url):
+        raise TrackerError(f"{where}.heartbeat_url must be an https:// address (http:// only for this machine: "
+                           f"localhost or 127.0.0.1), not {json.dumps(url)}")
+    return {k: settings[k] for k in ("factory", "stage_field", "property", "include_cost", "heartbeat_url")}
+
+
+def _heartbeat_url_ok(url):
+    """An https:// address with a host and nothing a request line can't carry. Plain http only reaches this
+    machine, where a reader under test listens: the factory's key goes with every call."""
+    if not isinstance(url, str) or not re.fullmatch(r"[!-~]+", url):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port  # a ValueError for a port that isn't one
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    return bool(parts.hostname) and (parts.scheme == "https" or parts.scheme == "http"
+                                     and parts.hostname in {"localhost", "127.0.0.1", "::1"})
 
 
 # ---- GitHub Issues ---------------------------------------------------------
@@ -426,6 +446,7 @@ KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
 FACTORY_PROPERTY = "factory"  # Jira: entity property set on every factory comment
 FIELD_ID = re.compile(r"customfield_[0-9]+")  # Jira: a custom field's id
 DASHBOARD_TIMEOUT = 10  # seconds for each of tracker.team_dashboard's requests
+HEARTBEAT_KEY_ENV = "OPAL_HEARTBEAT_KEY"  # the environment variable with this factory's key for heartbeat_url
 
 
 class Jira(Workflow):
@@ -789,6 +810,11 @@ class Jira(Workflow):
             field_id, name = self._find_field(d["stage_field"])
             lines.append(f"team_dashboard: stage field {name!r} ({field_id}), property {d['property']}, "
                          f"factory {d['factory']!r}")
+            if d["heartbeat_url"] is not None:
+                key = ("is set" if os.environ.get(HEARTBEAT_KEY_ENV, "").strip()
+                       else "isn't set, so no heartbeat is sent")
+                lines.append(f"team_dashboard: heartbeat to {d['heartbeat_url']} while /factory run works "
+                             f"({HEARTBEAT_KEY_ENV} {key})")
         lines.append(f"queue JQL: {self.queue_jql}")
         lines.append(f"issues in the queue: {len(self.list_queue(label))}")
         return lines
