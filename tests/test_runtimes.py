@@ -101,7 +101,7 @@ if sys.platform == "win32":
 
 state = root / "github.json"
 state.write_text(json.dumps({"issues": {str(n): dict(title=f"Task {n}", body="b", author="alice",
-                 labels=["factory"], state="OPEN", comments=[]) for n in range(1, 10)}}), encoding="utf-8")
+                 labels=["factory"], state="OPEN", comments=[]) for n in range(1, 11)}}), encoding="utf-8")
 log = root / "gh.log"
 log.touch()
 f = Factory("resume", lambda cfg: None, {"PATH": f"{FAKE_BIN}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state),
@@ -133,14 +133,42 @@ for n, stage in enumerate(["build", "review", "approve"] * 2, 1):
         return f.job(*args, *flags, **kw)
     def advance(target):
         job("advance", jid, target)
+    def identify(role):
+        f.env["CODEX_THREAD_ID"] = f"child-{n}-{role}"
+        job("identify", jid, role)
+        name = role.removeprefix("reviewer-")
+        j = f.state(jid)
+        settings = j["stages"][-1]["agents"][role]
+        expected = (j["agents"]["reviewers"][name] if role.startswith("reviewer-")
+                    else "gpt-6.2-astra" if flags else "opus")
+        check(f"{n} {role} recorded with the dispatch runtime and model",
+              j["stages"][-1]["runtime"] == ("codex" if flags else "claude")
+              and settings["model"] == expected
+              and (settings["effort"] == (j["agents"]["effort"][name] if role.startswith("reviewer-")
+                                          else "ultra") if flags else settings["effort"] is None), settings)
     def resume():
         global flags
         flags = second
         before = state.read_bytes()
         refused = job("advance", jid, "gate", ok=False)
         assert refused.returncode and "resume" in refused.stderr
+        prior = (d / "job.json").read_bytes()
+        refused = job("resume", jid, ok=False)
+        check(f"{n} cross-runtime resume requires the receiving lease",
+              refused.returncode and "take the factory lease" in refused.stderr
+              and prior == (d / "job.json").read_bytes(), refused.stderr)
+        f.env["CODEX_THREAD_ID"] = "receiving-codex"
+        f.env["CLAUDE_CODE_SESSION_ID"] = "receiving-claude"
+        f.job("lease", "take", "--no-watch", *first)
+        refused = job("resume", jid, ok=False)
+        check(f"{n} takeover respects the previous runtime's live lease",
+              refused.returncode and "holds the factory's lease" in refused.stderr
+              and prior == (d / "job.json").read_bytes(), refused.stderr)
+        f.job("lease", "release", *first)
+        job("lease", "take", "--no-watch")
         job("resume", jid)
         job("resume", jid)
+        job("lease", "release")
         j = f.state(jid)
         check(f"{n} resume {stage} is idempotent and rebinds models", before == state.read_bytes()
               and j["agents"]["reviewers"]["code"] == ("gpt-6.2-sol" if flags else "sonnet")
@@ -152,8 +180,7 @@ for n, stage in enumerate(["build", "review", "approve"] * 2, 1):
     advance("build")
     if stage == "build":
         resume()
-    f.env["CODEX_THREAD_ID"] = "builder"
-    job("identify", jid, "builder")
+    identify("builder")
     f.commit_and_push(jid, jid + ".txt", "one\n")
     (d / "build.md").write_text("STATUS: READY\n\n## Summary\n- done\n")
     advance("gate")
@@ -161,16 +188,19 @@ for n, stage in enumerate(["build", "review", "approve"] * 2, 1):
     f.bin("gate", jid, *flags)
     advance("review")
     rd = d / "round-1"
+    identify("reviewer-code")
     (rd / "review-code.md").write_text("VERDICT: PASS\n")
     (rd / "review-silent-failures.md").write_text("bad\n")
     if stage == "review":
         resume()
     check(f"{n} only invalid advisory scheduled", job("plan", "--threads", "1", jid).stdout.strip()
           == jid + " reviewer-silent-failures")
+    identify("reviewer-silent-failures")
     (rd / "review-silent-failures.md").write_text("VERDICT: CHANGES\n")
     advance("approve")
     if stage == "approve":
         resume()
+    identify("approver")
     (d / "decision.md").write_text("APPROVE\n")
     job("merge", jid)
     check(f"{n} single PR and fresh merge gate", len(json.loads(state.read_text())["prs"]) == n
@@ -224,6 +254,8 @@ check("restarted Codex job finishes with one PR and both gates",
       len(json.loads(state.read_text())["prs"]) == 7 and f.state(jid)["stage"] == "merged"
       and all((rd / name).is_file() for name in ("checks.md", "merge-checks.md")))
 
+checks_script = f.repo / "factory/checks.sh"
+passing_checks = checks_script.read_text(encoding="utf-8")
 for issue in ("7", "8"):
     jid = f.job("create", issue, *codex).stdout.strip()
     d = f.dir(jid)
@@ -237,7 +269,7 @@ for issue in ("7", "8"):
     else:
         f.commit_and_push(jid, "broken.txt", "x")
         (d / "build.md").write_text("STATUS: READY\n")
-        (f.repo / "factory/checks.sh").write_text("exit 1\n")
+        checks_script.write_text("exit 1\n", encoding="utf-8")
         for attempt in range(1, 4):
             f.job("advance", jid, "gate", *codex)
             assert f.bin("gate", jid, *codex, ok=False).returncode == 1
@@ -249,4 +281,30 @@ for issue in ("7", "8"):
           f.state(jid)["stage"] == "needs-human" and not list(d.glob("round-*/review-*.md"))
           and all(v == "pending" for v in f.state(jid)["reviews"].values())
           and f.state(jid)["round"] == (1 if issue == "7" else 3))
+
+checks_script.write_text(passing_checks, encoding="utf-8")
+legacy = f.to_review("10", "Old job", "legacy.txt")
+legacy_path = f.dir(legacy) / "job.json"
+old = f.state(legacy)
+for key in ("runtime", "stages", "review_tiers"):
+    old.pop(key)
+legacy_path.write_text(json.dumps(old), encoding="utf-8")
+check("a legacy job without runtime metadata renders as Claude",
+      "claude" in f.job("summary", legacy).stdout)
+f.job("lease", "take", "--no-watch", *codex)
+f.job("resume", legacy, *codex)
+history = f.state(legacy)["stages"]
+check("legacy Claude review survives a takeover as Claude history",
+      [s["runtime"] for s in history] == ["claude", "codex"]
+      and f.state(legacy)["review_tiers"]["reviewers"] == {"code": "sonnet"}
+      and f.state(legacy)["reviews"] == {"code": "PASS"})
+f.job("lease", "release", *codex)
+tracker_state = json.loads(state.read_text())
+tracker_state["prs"][str(old["pr"])]["state"] = "MERGED"
+state.write_text(json.dumps(tracker_state), encoding="utf-8")
+f.job("queue")
+closed = f.state(legacy)
+check("the Claude queue can settle an external merge without taking Codex ownership",
+      closed["stage"] == "merged" and closed["runtime"] == "codex"
+      and closed["stages"][:-1] == history and closed["stages"][-1]["runtime"] == "codex", closed)
 check.finish()

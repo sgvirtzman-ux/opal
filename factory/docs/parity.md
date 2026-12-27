@@ -163,6 +163,21 @@ rename into a protected path is refused by the Codex hook, self-check,
 review gate and merge gate. The interactive hook continuation after
 trusting the hook and the interactive approval denial still need evidence.
 
+## Cross-runtime takeover fixtures · #128
+
+`python3 tests/test_runtimes.py` exercises Claude → Codex and Codex → Claude
+during build, partial review and approval. It verifies that the receiving
+session must hold the lease and that a live source lease blocks takeover.
+Once the receiving session takes the lease, repeated resume calls keep the
+stage and round. The tests check model and effort attribution for each
+dispatched role, reuse of valid review files, one fake GitHub PR per job,
+and both gates and their replay patches.
+
+A legacy job with no runtime fields displays as Claude, then keeps that
+history on takeover. A subsequent queue sweep from Claude can record its
+external merge while preserving Codex as the job's last runtime. These are
+fixture runs. A real agent-driven handoff in each direction remains pending.
+
 ## Remaining operator checks
 
 Use disposable, equivalent issues on two independent copies of the same

@@ -76,6 +76,9 @@ separate contexts, even in the same wave.
 
 After the old run stops, the new parent takes the lease and calls
 `job resume <id> --runtime codex` or `job resume <id> --runtime claude`.
+The cross-runtime command requires the receiving session's active lease.
+A queue sweep can record merges and deliveries for either runtime. Its
+bookkeeping preserves the runtime that last owned the job.
 Missing runtime fields mean Claude. The original reviewer tiers and advisory
 set survive the switch. Opal resolves them again for the new runtime and
 records stage, round, runtime and dispatched agents in `stages`. A fresh

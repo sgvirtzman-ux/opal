@@ -143,11 +143,8 @@ and another session may take the lease over.
 
 Before dispatch (including follow-ups), run `factory/bin/job identify <id> <role>`
 for attribution. Use the role name, e.g. `builder`, not its live name. This also
-prints the exact job header. Stop on any error. On a new session, first run
-`factory/bin/job resume <id>` for each existing job you take up, including before
-operator actions on a waiting Codex job. This re-resolves the original tiers
-for Claude and preserves completed reviews. Never reuse an agent from another
-session. A missing or invalid review needs a fresh reviewer.
+prints the exact job header. Stop on any error. Never reuse an agent from
+another session. A missing or invalid review needs a fresh reviewer.
 
 Spawn every agent with the Agent tool, in the background, with
 `subagent_type` set to the agent's name. Pass `model` from `job.json`
@@ -644,7 +641,12 @@ Either way, keeping a session alive for days (a laptop that sleeps, a container
 that is reclaimed) is up to the environment it runs in.
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
-stopped. For a `resume` job, run its stage's step again: `intake` and `spec`
+stopped. For a `resume` job, take the lease and run
+`factory/bin/job resume <id> --runtime claude` before any stage operation,
+including a gate or merge with no agent to dispatch. It re-resolves the
+saved reviewer tiers for Claude and preserves completed reviews. If it
+refuses, report the reason and leave the job at its saved stage. Then run
+that stage's step again: `intake` and `spec`
 respawn their agent; `build` spawns a new builder told it is resuming (it reads
 `build.md` and `git log` to see how far the last one got); `gate` runs the
 gate; `review` spawns only the reviewers whose `review-<r>.md` is missing or invalid in
@@ -734,6 +736,12 @@ it, and to give the request there. A run started this way ends like any other:
 step 4 of **/factory run**, the lease released. If the command itself refuses
 and nothing is running, release the lease then. Questions, rejections, `merged`
 and `delivered` need no lease.
+
+If a waiting job belongs to Codex and the operator asks Claude to continue
+it, acquire the lease in this session and run
+`factory/bin/job resume <id> --runtime claude` before applying the request.
+Queue settlement can record a completed external merge or delivery while
+preserving the job's runtime.
 
 - **A question** (status, cost, why a job escalated, what a reviewer said):
   answer from `factory/bin/job summary`, `job.json` and the job's files. Here

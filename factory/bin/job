@@ -2525,7 +2525,9 @@ def finish(job, stage):
         runtimes.record(job, "claude")
     job["stage"] = stage
     if stage != "parked" and not (restore and (job.get("stages") or [job])[-1]["stage"] == stage):
-        runtimes.record(job, RUNTIME)
+        # A queue sweep can observe a merge or delivery across runtimes.
+        # Only explicit resume changes which runtime owns a job.
+        runtimes.record(job, job.get("runtime", "claude"))
     if stage != "parked":
         job.pop("parked", None)
     if stage in TERMINAL:
@@ -3457,13 +3459,19 @@ def agent_setting(agent):
 def cmd_resume(job):
     """Reroute the same lenses. No host operation, stage change, or reuse of live agents."""
     require(job["stage"] not in TERMINAL, f"{job['id']} is already {job['stage']}")
+    current_runtime = job.get("runtime", "claude")
+    if current_runtime != RUNTIME:
+        lease = read_lease()
+        sid = session_id()
+        require(sid and lease and lease["holder"] == sid and not stale(lease),
+                f"{job['id']}: take the factory lease from the receiving {RUNTIME} session "
+                f"before resuming from {current_runtime}")
     if not job.get("stages"):
-        runtimes.record(job, "claude")
+        runtimes.record(job, current_runtime)
     if job["agents"]:
         route = job.setdefault("review_tiers", job["agents"])  # pre-runtime jobs used Claude aliases
         job["agents"] = runtimes.bind(CONFIG, route, RUNTIME)
-    current = job["stages"][-1]
-    if current["runtime"] != RUNTIME:
+    if current_runtime != RUNTIME:
         runtimes.record(job, RUNTIME)
     save(sync(job))
     print(f"{job['id']}: {RUNTIME} {job['stage']} round {job['round']}; "
