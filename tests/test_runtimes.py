@@ -71,13 +71,37 @@ while True:
     after = wave[-1][0]
 check("bounded, fair, no duplicates, includes advisory", len(seen) == len(set(seen)) == 18
       and len(set(j for j, _ in seen[:3])) == 3)
+
+builder = dict(id="builder-job", stage="build")
+panel = dict(id="panel-job", stage="review", agents={"reviewers": dict.fromkeys(("code", "db")),
+                                                  "advisory": ["db"]}, reviews={})
+check("a retained builder can resume with no free threads",
+      slots.dispatch([builder], 3, 1, retained=["builder-job"]) ==
+      [("resume", "builder-job", "builder")])
+check("a retained builder releases the last slot for its own reviewer",
+      slots.dispatch([{**panel, "id": "builder-job"}], 3, 1, retained=["builder-job"]) ==
+      [("close", "builder-job", "builder"), ("spawn", "builder-job", "reviewer-code")])
+check("a different job can reclaim the slot instead of starving",
+      slots.dispatch([builder, panel], 3, 1, after="builder-job", retained=["builder-job"]) ==
+      [("close", "builder-job", "builder"), ("spawn", "panel-job", "reviewer-code")])
+check("dispatch releases only the idle builders needed for the next wave",
+      slots.dispatch([builder, panel], 3, 3, after="builder-job", retained=["builder-job", "panel-job"]) ==
+      [("close", "panel-job", "builder"), ("spawn", "panel-job", "reviewer-code"),
+       ("resume", "builder-job", "builder"), ("spawn", "panel-job", "reviewer-db")])
+check("a reviewer that used its retry cannot stop the remaining advisory review",
+      slots.dispatch([panel], 3, 1, failed_reviews=[("panel-job", "reviewer-code")]) ==
+      [("spawn", "panel-job", "reviewer-db")])
+check("a reviewer with a saved verdict still occupies a slot until it finishes",
+      not slots.dispatch([{**panel, "reviews": {"code": "PASS"}}], 3, 1,
+                         live=[("panel-job", "reviewer-code")]))
+
 if sys.platform == "win32":
     print("SKIP executable fixture commands run in WSL")
     check.finish()
 
 state = root / "github.json"
 state.write_text(json.dumps({"issues": {str(n): dict(title=f"Task {n}", body="b", author="alice",
-                 labels=["factory"], state="OPEN", comments=[]) for n in range(1, 9)}}), encoding="utf-8")
+                 labels=["factory"], state="OPEN", comments=[]) for n in range(1, 10)}}), encoding="utf-8")
 log = root / "gh.log"
 log.touch()
 f = Factory("resume", lambda cfg: None, {"PATH": f"{FAKE_BIN}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state),
@@ -157,6 +181,48 @@ for n, stage in enumerate(["build", "review", "approve"] * 2, 1):
     # The fake GitHub host records PR state without updating the actual git base.
     check(f"{n} missing landed commit is reported as unavailable",
           f.state(jid)["reference_patch"] == "unavailable" and not (d / "reference.patch").exists())
+
+jid = f.job("create", "9", *codex).stdout.strip()
+d = f.dir(jid)
+(d / "intake.md").write_text("DECISION: ACCEPT\nRISK: medium\nSURFACES: none\n\n## Scope\nOne file.\n")
+f.bin("route", jid, *codex)
+f.job("advance", jid, "spec", *codex)
+(d / "spec.md").write_text("# Task\n")
+f.job("advance", jid, "build", *codex)
+
+
+def restart(stage, expected):
+    before = state.read_bytes()
+    f.env["CODEX_THREAD_ID"] = "new-parent-" + stage
+    f.job("resume", jid, *codex)
+    result = f.job("plan", "--actions", "--threads", "1", jid, *codex).stdout.strip()
+    check(f"Codex restart during {stage} plans {expected} without changing the host",
+          f.state(jid)["stage"] == stage and result == f"spawn {jid} {expected}"
+          and before == state.read_bytes(), result)
+
+
+restart("build", "builder")
+f.commit_and_push(jid, "restart.txt", "one\n")
+(d / "build.md").write_text("STATUS: READY\n\n## Summary\n- done\n")
+f.job("advance", jid, "gate", *codex)
+rd = d / "round-1"
+f.bin("gate", jid, *codex)
+f.job("advance", jid, "review", *codex)
+f.job("identify", jid, "reviewer-code", *codex)
+(rd / "review-code.md").write_text("VERDICT: PASS\n")
+restart("review", "reviewer-silent-failures")
+check("failed-review CLI exclusion preserves the review stage and artifacts",
+      not f.job("plan", "--actions", "--threads", "1", "--failed-review",
+                f"{jid}:reviewer-silent-failures", jid, *codex).stdout.strip()
+      and f.state(jid)["stage"] == "review" and (rd / "review-code.md").is_file())
+(rd / "review-silent-failures.md").write_text("VERDICT: CHANGES\n")
+f.job("advance", jid, "approve", *codex)
+restart("approve", "approver")
+(d / "decision.md").write_text("APPROVE\n")
+f.job("merge", jid, *codex)
+check("restarted Codex job finishes with one PR and both gates",
+      len(json.loads(state.read_text())["prs"]) == 7 and f.state(jid)["stage"] == "merged"
+      and all((rd / name).is_file() for name in ("checks.md", "merge-checks.md")))
 
 for issue in ("7", "8"):
     jid = f.job("create", issue, *codex).stdout.strip()

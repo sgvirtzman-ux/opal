@@ -63,12 +63,16 @@ Codex child uses `job identify <id> <role> --runtime codex` to associate
 its thread with the precise job folder and role. A thread identifier in
 accounting data never authorizes a stage change.
 
-`job plan --threads N` allocates free child threads among active jobs,
+`job plan --actions --threads N` allocates child threads among active jobs,
 rotating the start after the previous batch. `concurrency` limits jobs,
 whereas the effective Codex thread limit includes every occupied child.
-Large review panels therefore run in waves. Every lens must return a valid
-verdict. Only blocking CHANGES send work back. Reviewers have separate
-contexts, even in the same wave.
+The session reports running children and retained idle builders separately.
+The planner can reuse an idle builder for its own job or close it before
+launching other work. Large review panels run in waves. After a reviewer's
+one retry is exhausted, the planner can finish the remaining reviewers
+before the orchestrator escalates. Every lens must return a valid verdict
+before approval. Only blocking CHANGES send work back. Reviewers have
+separate contexts, even in the same wave.
 
 After the old run stops, the new parent takes the lease and calls
 `job resume <id> --runtime codex` or `job resume <id> --runtime claude`.

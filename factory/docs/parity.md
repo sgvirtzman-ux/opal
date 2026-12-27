@@ -134,6 +134,20 @@ builder, UX and UI evidence on the changed page in their own artifacts.
   on Windows, and skill discovery on both systems. End-to-end runs of the
   finished skill and unattended queue execution are still pending.
 
+## Scheduling and restart fixtures · #126
+
+`python3 tests/test_runtimes.py` schedules three jobs with six reviewers
+each through a two-thread limit, including advisory reviewers. Cases
+with a one-thread limit check that the planner can resume an available
+builder, release its slot for a reviewer, and rotate to a different job.
+A reviewer that exhausted its retry yields to the remaining reviewers.
+
+The fixture changes the parent session ID during build, partial review,
+and approval. A resumed run uses the persisted stage and preserves valid
+review files. It ends with one fake GitHub PR and evidence from both gates.
+This exercises the scheduler and job commands with subprocesses. The live
+Codex capacity and session-kill runs are still pending.
+
 ## Remaining operator checks
 
 Use disposable, equivalent issues on two independent copies of the same

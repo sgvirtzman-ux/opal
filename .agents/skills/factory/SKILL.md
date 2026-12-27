@@ -47,15 +47,25 @@ refusals, preserve its artifacts, and keep independent jobs moving.
   existing job run `job resume <id>` under this lease, discarding old thread
   ids. A parked job first advances to its recorded stage, answered needs-info
   to intake. Leave submitted merging jobs to queue settlement.
-- Keep a session table of live threads, job, role, round, attempt, and last
-  dispatched job. Run `job plan --threads N <active ids...>` adding
-  `--live <id>:<role>` per occupied slot and `--after <last-id>` to rotate.
-  Dispatch only its listed pairs. Keep idle builders for follow-ups only if
-  capacity permits. Count retained idle threads against the cap, reclaim them
-  before they could stall scheduling. Use followup_task on the same live
-  builder for the next round, otherwise spawn fresh from the job folder.
-  Close completed threads when supported. On auto-release clients remove
-  finished threads from the live set. Never double-spawn on timeout.
+- Keep a session table of running threads and finished builders you can
+  resume. Record job, role, round, attempt, model and effort, and keep the
+  last dispatched job as the rotation cursor. A single wait can return
+  multiple completions. Process each once before you plan again.
+- Run `job plan --actions --threads N <active ids...>` with
+  `--live <id>:<role>` for each running thread, `--retained <id>` for each
+  resumable idle builder still occupying a slot (oldest first) and
+  `--after <last-id>` to rotate. Include `--failed-review <id>:<role>`
+  for each current-round reviewer that finished without usable evidence
+  after its one respawn. Clear that entry when the job leaves the round.
+- Execute the rows in order. For `close`, close the idle builder and
+  confirm its slot is released before dispatching. For `resume`, send
+  the same builder a follow-up with the new round and artifacts. For
+  `spawn`, start a fresh child. If a retained builder disappears or its
+  model settings change, remove it from the retained set, close it if
+  still present, and replan. Close other finished threads as you consume
+  their results. On auto-release clients count only occupied slots and
+  use fresh builders when a finished one cannot be resumed. A timeout
+  leaves the agent running. Wait again without spawning a duplicate.
 - Explicitly wait with the client's subagent wait tool and inspect completion
   status and files. Use `wait_agent` where the client provides it.
   Keep looping in this turn, servicing operator steering as it arrives.
@@ -63,8 +73,12 @@ refusals, preserve its artifacts, and keep independent jobs moving.
   agents for that stage must have finished, including every advisory lens.
   Run `job queue --startable` after each transition and during long waits.
   Before planning the next wave, advance stages whose required evidence is
-  complete and whose agents have finished. Run gate and merge when the
-  persisted stage calls for them even when `job plan` prints no roles.
+  complete. For intake, spec, build and approval, require a completion for
+  the current stage and round in this session. On restart dispatch those
+  roles from the saved stage. In particular, an existing `build.md` may be
+  from the previous round, and a `decision.md` may be from an escalation.
+  Reuse valid review files in the current round. Run gate and merge when
+  the persisted stage calls for them even when `job plan` prints no roles.
   Ignore already-active pairs. Stop agents for externally completed jobs.
   A withdrawn ticket parks at the next boundary. Honor the actual stage
   printed by commands, including parked and needs-human.

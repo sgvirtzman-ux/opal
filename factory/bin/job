@@ -30,6 +30,10 @@ Usage (add --runtime codex to every command in Codex, default claude):
   job identify <id> <role>      record this stage's agent and print the exact header
   job plan --threads N [--after <id>] [--live <id>:<role>]... <id>...
                                  report the next bounded wave, one job and role per line
+  job plan --actions --threads N [--live <id>:<role>]... [--retained <id>]...
+    [--failed-review <id>:<role>]... [--after <id>] <id>...
+                                 plan close, resume and spawn actions in that order where needed;
+                                 retained builders are idle, and failed reviewers exhausted their retry
   job queue                      what /factory run should do with each labeled issue
   job queue --startable          the same sweep, printing only a `moved` row for each job it moved,
                                  then the `new` rows and the `resume` rows (a reply, a parked job whose
@@ -3496,16 +3500,35 @@ def cmd_plan(args):
     parser.add_argument("--threads")
     parser.add_argument("--after")
     parser.add_argument("--live", action="append", default=[])
+    parser.add_argument("--actions", action="store_true")
+    parser.add_argument("--retained", action="append", default=[])
+    parser.add_argument("--failed-review", action="append", default=[])
     parser.add_argument("ids", nargs="+")
     opts = parser.parse_args(args)
-    live = []
-    for value in opts.live:
-        jid, sep, role = value.partition(":")
-        require(sep and jid and role, "--live expects <id>:<role>")
-        live.append((jid, role))
+    require(opts.actions or not (opts.retained or opts.failed_review),
+            "--retained and --failed-review require --actions")
+
+    def pairs(values, flag):
+        result = []
+        for value in values:
+            jid, sep, role = value.partition(":")
+            require(sep and jid and role, f"{flag} expects <id>:<role>")
+            result.append((jid, role))
+        return result
+
+    live = pairs(opts.live, "--live")
+    failed = pairs(opts.failed_review, "--failed-review")
+    require(all(role.startswith("reviewer-") for _, role in failed),
+            "--failed-review expects a reviewer role")
     jobs = [sync(resolve(jid)) for jid in opts.ids]
-    for jid, role in slots.plan(jobs, CONCURRENCY, slots.capacity(ROOT, opts.threads), live, opts.after):
-        print(jid, role)
+    cap = slots.capacity(ROOT, opts.threads)
+    if opts.actions:
+        for action, jid, role in slots.dispatch(jobs, CONCURRENCY, cap, live, opts.after,
+                                                retained=opts.retained, failed_reviews=failed):
+            print(action, jid, role)
+    else:
+        for jid, role in slots.plan(jobs, CONCURRENCY, cap, live, opts.after):
+            print(jid, role)
 
 
 def cmd_model(agent):
