@@ -1,6 +1,7 @@
 """How each job turned out: `job outcome`, `job label` and what they go by, in GitHub
 mode (fake `gh`) and git mode. Every label is derived from a job driven to it the way
-the factory and the team would, including a person's own commits before a hand merge."""
+the factory and the team would, including a person's own commits before a hand merge.
+Then the sweep's look for reverts of what merged."""
 import json, os, shutil, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -332,5 +333,79 @@ s = f.state(j)
 check("escalated before any gate, then marked merged: escalated_head and merged_head null, and not guessed",
       s["escalated_head"] is s["merged_head"] is None and s["stage"] == "merged" and "outcome" not in s
       and "job label" in r.stderr, (s, r.stderr))
+
+# ================= reverts ==================
+print("--- reverts of what merged")
+
+
+def handed_off(issue):
+    jid = f.to_handoff_ready(issue, f"Job {issue}", f"r{issue}.txt", f"r{issue}b.txt")
+    f.job("merge", jid)
+    return jid
+
+
+def revert(*args):
+    """The team reverts a commit on main and pushes. Returns the revert's SHA."""
+    f.git("revert", "--no-edit", *args, cwd=f.team); f.git("push", "-q", "origin", "main", cwd=f.team)
+    return f.git("rev-parse", "HEAD", cwd=f.team).strip()
+
+
+def reverted_events(jid):
+    return [e for e in map(json.loads, (f.dir(jid) / "events.jsonl").read_text().splitlines()) if e["event"] == "reverted"]
+
+
+a, b, c, d, e = (handed_off(n) for n in ("15", "16", "17", "18", "19"))
+shas = {}
+for j, how in ((a, "no-ff"), (b, "no-ff"), (c, "rebase"), (d, "no-ff"), (e, "no-ff")):
+    f.team_merge(f.state(j)["branch"], how)
+    shas[j] = f.git("rev-parse", "HEAD", cwd=f.team).strip()
+f.job("queue")
+undo = {a: revert("-m", "1", shas[a]), b: revert(f.state(b)["pushed_head"] + "^"), c: revert(shas[c] + "^")}
+old = f.state(e)
+old["ended"] = "2026-01-01T00:00:00Z"
+(f.dir(e) / "job.json").write_text(json.dumps(old, indent=2))
+revert("-m", "1", shas[e])
+peeked = f.job("queue", "--peek")
+check("job queue --peek records no revert", "reverted" not in f.state(a), f.state(a))
+r = f.job("queue", "--startable")
+check("the next sweep records a revert of the merge commit, of a commit from the branch and of a rebased one",
+      all(f.state(j)["reverted"]["sha"] == undo[j] for j in (a, b, c)), [f.state(j).get("reverted") for j in (a, b, c)])
+check("...labels each job reverted, with one reverted event",
+      all(outcome(f, j) == ("reverted", "derived") and [x["sha"] for x in reverted_events(j)] == [undo[j]] for j in (a, b, c)),
+      [f.state(j)["outcome"] for j in (a, b, c)])
+check("...and says nothing of it: --startable prints what --peek did", r.stdout == peeked.stdout and not r.stderr, (r.stdout, r.stderr))
+check("a job nobody reverted, and one merged before the window, are left alone",
+      "reverted" not in f.state(d) and "reverted" not in f.state(e), (f.state(d), f.state(e)))
+own = f.to_review("24", "Reverts itself", "r24.txt", "r24b.txt")
+wt = f.state(own)["worktree"]
+f.git("revert", "--no-edit", "HEAD", cwd=wt); f.git("push", "-q", "origin", "HEAD", cwd=wt)
+(f.dir(own) / "round-1/review-code.md").write_text("VERDICT: CHANGES\n")
+f.job("advance", own, "build"); f.job("advance", own, "gate"); f.bin("gate", own); f.job("advance", own, "review"); f.pass_reviews(own)
+f.job("advance", own, "approve")
+(f.dir(own) / "decision.md").write_text("APPROVE\n\n## Summary\n- good\n")
+f.job("merge", own)
+f.team_merge(f.state(own)["branch"], "no-ff")
+merge = f.git("rev-parse", "HEAD", cwd=f.team).strip()
+f.job("queue"); f.job("queue")
+check("a revert on the job's own branch of its own earlier commit isn't a revert of the job",
+      "reverted" not in f.state(own) and outcome(f, own)[0] == "clean-merge", f.state(own))
+undone = revert("-m", "1", merge)
+f.job("queue")
+check("...and a later revert of its merge is", f.state(own).get("reverted", {}).get("sha") == undone, f.state(own))
+before = {j: (f.dir(j) / "job.json").read_bytes() for j in (a, b, c, d, e)}
+revert(undo[a])  # the work goes back in: that doesn't clear it
+f.job("queue")
+check("a second sweep records nothing twice and clears nothing, a revert of the revert included",
+      before == {j: (f.dir(j) / "job.json").read_bytes() for j in before} and len(reverted_events(a)) == 1)
+want = f.job("queue")
+revert("-m", "1", shas[d])
+f.git("remote", "set-url", "origin", str(f.work / "gone.git"))
+r = f.job("queue", ok=False)
+f.git("remote", "set-url", "origin", str(f.origin))
+check("git failing during the look: a warning, and the sweep's output and exit code are the same",
+      r.returncode == want.returncode == 0 and r.stdout == want.stdout and "weren't checked for reverts" in r.stderr
+      and "reverted" not in f.state(d), (r.stdout, r.stderr))
+f.job("queue")
+check("...and the next sweep finds it", "reverted" in f.state(d), f.state(d))
 
 check.finish()

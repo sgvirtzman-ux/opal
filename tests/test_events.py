@@ -14,7 +14,7 @@ CORE = {"v", "t", "job", "event", "stage", "round", "cost_usd"}
 EXTRA = {"created": {"issue_ref", "title", "reopen_of", "split_from", "intake_sha"}, "baseline": {"gate", "reviews"},
          "gate": {"result", "commit"}, "verdict": {"reviewer", "verdict", "advisory"}, "pr": {"number", "url"},
          "stage": {"from", "to", "cause", "feedback", "manual", "reason", "base_sha"},
-         "outcome": {"label", "source"}}
+         "outcome": {"label", "source"}, "reverted": {"sha"}}
 # Every top-level key factory/bin/job sets in job.json; the log adds none.
 JOB_KEYS = {"id", "issue", "issue_ref", "title", "issue_url", "pr_title_prefix", "pr_link_line", "pr", "pr_url",
             "branch", "repo", "worktree", "stage", "round", "round_limit", "intake", "agents", "gate", "reviews",
@@ -22,7 +22,8 @@ JOB_KEYS = {"id", "issue", "issue_ref", "title", "issue_url", "pr_title_prefix",
             "ticket", "ticket_ref", "ticket_url", "parent", "issue_author", "deliverable", "pushed_head", "merge_sync",
             "merge_submitted", "deliveries", "worktree_left", "put_back", "repo_label", "parked",
             "accept_posted", "splits_noted", "intake_sha", "intake_dirty", "base_sha", "provenance", "reference_patch", "reference_patch_reason", "usage_by_agent", "escalated_head",
-            "merged_head", "changed_since_escalation", "reopened_by", "outcome"}
+            "merged_head", "changed_since_escalation", "reopened_by", "outcome",
+            "merged_commits", "reverted"}
 T = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 OUTCOME = ("outcome", None, None)  # as moves() gives it: a finished job's label, after its stage line
 TORN = b'{"v":1,"t":"2026-'

@@ -108,8 +108,8 @@ Usage:
   job outcome <job>              how the job turned out, from what people did with it: prints one label and saves
                                  it as `outcome` in job.json, which every finished job gets by itself too.
                                  clean-merge, merged-after-feedback, escalated-merged-as-is, escalated-changed,
-                                 rejected-by-intake, rejected-by-human, delivered, reopened, or pending while it
-                                 isn't finished. Fails when that can't be told
+                                 rejected-by-intake, rejected-by-human, delivered, reverted, reopened, or pending
+                                 while it isn't finished. Fails when that can't be told
   job label <job> <label>        set the outcome by hand, with an optional note (stdin); no later `job outcome`
                                  replaces it
   job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
@@ -149,7 +149,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -534,7 +534,7 @@ def require_lease_not_elsewhere():
 # None of it goes into job.json. The job's lock, taken in load(), keeps
 # appends from overlapping.
 
-EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage", "outcome")
+EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage", "reverted", "outcome")
 _on_disk = {}  # job id → the job as job.json holds it, as this process last read or wrote it
 _queued = {}  # job id → spawn, gate and verdict lines, for the next save
 _notes = {}  # job id → extra fields for the next save's stage line
@@ -590,6 +590,8 @@ def log_events(job):
             lines.append(line("pr", prior, job["cost_usd"], number=job["pr"], url=job["pr_url"]))
         if before is not None and job["stage"] != before["stage"]:
             lines.append(line("stage", job, job["cost_usd"], **{"from": before["stage"], "to": job["stage"]}, **note))
+        if before is not None and "reverted" in job and "reverted" not in before:
+            lines.append(line("reverted", job, job["cost_usd"], sha=job["reverted"]["sha"]))
         outcome = job.get("outcome") or {}
         if before is not None and outcome and outcome["label"] != (before.get("outcome") or {}).get("label"):
             lines.append(line("outcome", job, job["cost_usd"], label=outcome["label"], source=outcome["source"]))
@@ -1461,12 +1463,15 @@ def record_merge(job):
     """Save the head of the job's branch as it merged as `merged_head`: what the factory submitted, or for a merge
     made by hand the PR's head on GitHub, and in git mode the commit git matched, with what a person added to it.
     For a job merged out of needs-human, also save whether it got new commits since, as `changed_since_escalation`.
-    Either is null when it can't be told. Needs record_reference() first."""
+    Either is null when it can't be told. `merged_commits` has every commit that landed, for record_reverts(); empty
+    when git can't tell which. Needs record_reference() first."""
     repo, pushed, escalated = repo_of(job), job.get("pushed_head"), job["stage"] == "needs-human"
     old, _, new = job["reference_patch"].partition("..")
     merged, whole = pushed, True  # whole: nothing can have been added after merged
-    changed = None
+    changed, commits = None, []
     try:
+        if new:
+            commits = patches.git(repo.path, "log", "--format=%H", f"{old}..{new}").stdout.split()
         if not submitted(job) and host(job).kind == "github" and job.get("pr"):
             status = host(job).merge_status(job)
             merged = status["head"] if status["state"] == "MERGED" else None  # `job merged` takes any PR
@@ -1487,13 +1492,13 @@ def record_merge(job):
     except (patches.PatchError, codehosts.HostError, OSError) as e:
         merged = None
         eval_warning(job, e)
-    job["merged_head"] = merged
+    job["merged_head"], job["merged_commits"] = merged, commits
     if escalated:
         job["changed_since_escalation"] = changed
 
 
 OUTCOMES = ("clean-merge", "merged-after-feedback", "escalated-merged-as-is", "escalated-changed", "rejected-by-intake",
-            "rejected-by-human", "delivered", "reopened", "pending")
+            "rejected-by-human", "delivered", "reverted", "reopened", "pending")
 
 
 def derived_outcome(job):
@@ -1504,6 +1509,8 @@ def derived_outcome(job):
         return "rejected-by-human" if (d / "rejection.md").exists() else "rejected-by-intake"
     if stage not in {"merged", "delivered"}:
         return "pending"
+    if job.get("reverted"):
+        return "reverted"
     if job.get("reopened_by"):
         return "reopened"
     if stage == "delivered":
@@ -1533,6 +1540,38 @@ def set_outcome(job):
     elif label != had.get("label"):
         job["outcome"] = {"label": label, "source": "derived", "t": now()}
     return label
+
+
+REVERT_DAYS = 30  # how long after its merge a job is watched for a revert
+
+
+def record_reverts(jobs):
+    """Save the commit that reverts a merged job's work on its base branch as `reverted`, once, for the jobs merged in
+    the last REVERT_DAYS. It takes one fetch and one log for each repo. A failure is only a warning."""
+    since = (datetime.now(timezone.utc) - timedelta(days=REVERT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    watched = {}
+    for j in jobs:
+        if j["stage"] == "merged" and "reverted" not in j and (j["ended"] or "") >= since:
+            watched.setdefault(j.get("repo"), []).append(j)
+    for name, merged in watched.items():
+        try:
+            repo = repo_of(merged[0])
+            patches.git(repo.path, "fetch", "origin", repo.base)
+            log = patches.git(repo.path, "log", f"--since={since}", "--grep=This reverts commit", "--format=%x00%H%n%B",
+                              f"refs/remotes/origin/{repo.base}").stdout
+            for entry in reversed(log.split("\0")[1:]):  # oldest first
+                sha, _, message = entry.partition("\n")
+                undone = re.findall(r"This reverts commit ([0-9a-f]{7,40})", message)
+                for j in merged:
+                    own = {j.get("merged_head"), j.get("pushed_head"), *j.get("merged_commits", [])} - {None}
+                    # A commit of the job's own that undoes an earlier one of its commits is part of its work.
+                    if "reverted" not in j and sha not in own and any(c.startswith(u) for c in own for u in undone):
+                        j["reverted"] = {"sha": sha, "t": now()}
+                        set_outcome(j)
+                        save(j)
+        except Exception as e:  # nothing here may stop the sweep
+            print(f"job: warning: merged jobs{f' in {name}' if name else ''} weren't checked for reverts: "
+                  f"{' '.join(str(e).split())}", file=sys.stderr)
 
 
 def keep_transcripts(job):
@@ -2821,6 +2860,8 @@ def queue_rows(on_moved=None, peek=False, park_withdrawn=False):
                 moved.append(("closed?",) + other_rows[-1][1:])
     for rows in (running_rows, replied_rows):  # the ones not listed go among the rest
         rows.sort(key=lambda row: issue_sort_key(row[1]))
+    if not peek:
+        record_reverts(everything)
     # Jobs already in a running stage hold a slot whether or not an agent is on them.
     slots = CONCURRENCY - len(running(jobs.values()))
     rows, admitted = list(running_rows), []

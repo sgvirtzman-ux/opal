@@ -515,6 +515,18 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   `changed_since_escalation`: for a job merged out of `needs-human`, whether the
   branch got new commits after `escalated_head`, merges of the base left out, or
   `null` when git can't tell, as when the branch was rewritten since.
+- `merged_commits`: every commit that landed with the job, from the range in
+  `reference_patch`; empty when that's `unavailable`.
+- `reverted`: the `sha` of the commit that reverted the job's work, and `t`,
+  when the factory saw it. Each `job queue` that isn't a `--peek` looks for one
+  on the base branch for 30 days after a job merged: a commit whose message says
+  `This reverts commit <sha>`, as `git revert` and GitHub's Revert button write
+  it, where `<sha>` is one of `merged_commits`, `merged_head` or `pushed_head`.
+  It's saved once and never cleared, and the queue's output doesn't mention it.
+  A commit among `merged_commits` that undoes an earlier one doesn't count. When
+  `reference_patch` is `unavailable`, as after a squash merge of several commits,
+  git can't tie the commit that landed to the job, so its revert usually isn't
+  seen.
 - `reopened_by`: the ids of the jobs started because this one's ticket was
   reopened, the other side of their `reopen_of`.
 - `outcome`: how the job turned out, judged by what people did with it (below).
@@ -568,17 +580,18 @@ the approver on past jobs needs to know what people did with their decisions.
 | `escalated-changed` | escalated, then merged after a feedback round or new commits |
 | `rejected-by-intake`, `rejected-by-human` | was rejected; by a human when there's a `rejection.md` |
 | `delivered` | delivered files the team ran |
+| `reverted` | was merged, and its work reverted on the base branch (`reverted`), whatever else happened |
 | `reopened` | was merged or delivered, and its ticket reopened (`reopened_by`), whatever came before |
 | `pending` | isn't finished |
 
 The factory derives it when a job finishes, whichever command finished it, and
-again when its ticket is reopened; `job outcome <id>` does the same on request,
-such as for jobs from before the label existed. When a job was merged out of
-`needs-human` and nothing says whether it was changed first (an older job, or a
-branch that was squashed and deleted in git mode), it gets no label but a
-warning, since a guess would be worse than a gap. `job label <id> <label>` sets
-one by hand, with a note on stdin, and no derived label replaces it. `source`
-says which it is: `derived` or `operator`.
+again when its ticket is reopened or its work reverted; `job outcome <id>` does
+the same on request, such as for jobs from before the label existed. When a job
+was merged out of `needs-human` and nothing says whether it was changed first
+(an older job, or a branch that was squashed and deleted in git mode), it gets
+no label but a warning, since a guess would be worse than a gap. `job label
+<id> <label>` sets one by hand, with a note on stdin, and no derived label
+replaces it. `source` says which it is: `derived` or `operator`.
 
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works
@@ -600,20 +613,20 @@ network, so it installs by copying files like everything else.
 so `factory/bin/job`'s `save()`, its only writer, also appends what each save
 changed to `factory/jobs/<job-id>/events.jsonl`, one compact JSON line per
 event, after the new `job.json` is in place: `created`, `baseline`, `spawn`,
-`gate`, `verdict`, `pr`, `stage` and `outcome`. Every line has `v` (1), `t` (UTC, milliseconds),
-`job`, `event`, and the job's `stage`, `round` and `cost_usd` after it. A
-`stage` line to `needs-human` names its `cause` (`builder-blocked`,
-`gate-failed`, `rounds-exhausted`, `off-gated-commit`, `reviewer-failed`,
-`approver`, `merge-failed`); one back to `build` after feedback, or back to
-`spec` for a held spec, names the `feedback` file;
-one to `parked` has its `reason` (`ticket closed` or `label removed`);
-the one from `intake` to `spec` has the `base_sha`, and the `created` line the
-`intake_sha`, as in `job.json`; a `spawn` line has the fields of its
-`provenance` record; an `outcome` line, one each time the label changes, has the
-`label` and its `source`;
-`merged` or `delivered` marked by hand has `manual: true`. Lines hold ids,
-fixed values, numbers, the issue title and the PR URL, never free text. A
-failed append only warns, and the move is saved all the same. To read it:
+`gate`, `verdict`, `pr`, `stage`, `reverted` and `outcome`. Every line has `v`
+(1), `t` (UTC, milliseconds), `job`, `event`, and the job's `stage`, `round`
+and `cost_usd` after it. A `stage` line to `needs-human` names its `cause`
+(`builder-blocked`, `gate-failed`, `rounds-exhausted`, `off-gated-commit`,
+`reviewer-failed`, `approver`, `merge-failed`); one back to `build` after
+feedback, or back to `spec` for a held spec, names the `feedback` file; one to
+`parked` has its `reason` (`ticket closed` or `label removed`); the one from
+`intake` to `spec` has the `base_sha`, and the `created` line the `intake_sha`,
+as in `job.json`; a `spawn` line has the fields of its `provenance` record; an
+`outcome` line, one each time the label changes, has the `label` and its
+`source`; a `reverted` line has the `sha`; `merged` or `delivered` marked by
+hand has `manual: true`. Lines hold ids, fixed values, numbers, the issue title
+and the PR URL, never free text. A failed append only warns, and the move is
+saved all the same. To read it:
 
 - No file means no history. A `baseline` first line means the history starts
   partway through the job.
