@@ -163,5 +163,7 @@ for issue in ("7", "8"):
                 f.job("advance", jid, "build", *codex)
     f.job("advance", jid, "needs-human", *codex)
     check("BLOCKED escalates" if issue == "7" else "failed gates exhaust rounds without reviews",
-          f.state(jid)["stage"] == "needs-human" and not f.state(jid)["reviews"])
+          f.state(jid)["stage"] == "needs-human" and not list(d.glob("round-*/review-*.md"))
+          and all(v == "pending" for v in f.state(jid)["reviews"].values())
+          and f.state(jid)["round"] == (1 if issue == "7" else 3))
 check.finish()
