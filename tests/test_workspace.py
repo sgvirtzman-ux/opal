@@ -89,6 +89,10 @@ heads = {n: git("rev-parse", "HEAD", cwd=wsroot / n).strip() for n in REPOS}
 check("intake_sha and intake_dirty are maps with every configured repo",
       st(j1)["intake_sha"] == heads and st(j1)["intake_dirty"] == dict.fromkeys(REPOS, False), st(j1))
 check("workspace job starts with no repo and no worktree", st(j1)["repo"] is None and st(j1)["worktree"] is None, st(j1))
+r = job("spawned", j1, "intake")
+check("job spawned in a workspace folder that isn't a git repo: no factory commit, and no warning",
+      st(j1)["provenance"][0]["factory_commit"] is st(j1)["provenance"][0]["factory_dirty"] is None
+      and st(j1)["provenance"][0]["agent_sha256"] and not r.stderr, (r.stderr, st(j1)["provenance"]))
 r = job("header", j1)
 check("header before intake: no repo yet, job folder present",
       f"Job: {j1}. Job folder: {jd(j1)}/. Workspace: {wsroot}." in r.stdout and "Repo: not chosen yet" in r.stdout

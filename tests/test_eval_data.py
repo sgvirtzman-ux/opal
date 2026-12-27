@@ -1,6 +1,7 @@
 """What job.json keeps so a finished job can be replayed and graded later, GitHub mode
-with a fake `gh`: the commits a job started from. None of it may ever block a move."""
-import json, os, shutil, sys
+with a fake `gh`: the commits a job started from, and the config and prompt each
+agent was spawned with. None of it may ever block a move."""
+import hashlib, json, os, shutil, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -129,5 +130,78 @@ h = create("6")
 s, old = f.state(h), f.state(g)
 check("a reopened ticket's job records its own commits, not the old job's",
       s["reopen_of"] == g and s["intake_sha"] == rev("HEAD") != old["intake_sha"] and "base_sha" not in s, (s, old))
+
+# ================= what each agent ran with: job spawned, provenance ==================
+print("--- job spawned")
+sha = lambda path: hashlib.sha256((f.repo / path).read_bytes()).hexdigest()
+FIELDS = {"agent", "model", "effort", "agent_sha256", "config_sha256", "skill_sha256", "factory_commit", "factory_dirty"}
+cfg_path = f.repo / "factory/config.json"
+cfg = json.loads(cfg_path.read_text())
+cfg["agent_models"] = {"spec-writer": "opus", "builder": {"model": "sonnet", "effort": "high"}, "approver": {"effort": "low"}}
+cfg["review_routing"]["medium"] = {"code": {"model": "opus", "effort": "max"}, "silent-failures": "sonnet"}
+cfg_path.write_text(json.dumps(cfg, indent=2))
+f.git("commit", "-qam", "config")
+j = create("7")
+
+
+def spawn(agent):
+    r = f.job("spawned", j, agent)
+    return r.stdout + r.stderr
+
+
+said = [spawn("intake")]
+accept(j)
+p = f.dir(j) / "intake.md"
+p.write_text(p.read_text().replace("RISK: low", "RISK: medium"))
+f.bin("route", j)
+f.job("advance", j, "spec")
+said.append(spawn("spec-writer"))
+(f.dir(j) / "spec.md").write_text("# Spawns\n")
+f.job("advance", j, "build")
+said.append(spawn("builder"))
+f.commit_and_push(j, "f7.txt", "7\n")
+(f.dir(j) / "build.md").write_text("STATUS: READY\n\n## Summary\n- adds f7.txt\n")
+f.job("advance", j, "gate"); f.bin("gate", j); f.job("advance", j, "review")
+said += [spawn("reviewer-code"), spawn("reviewer-silent-failures")]
+f.pass_reviews(j)
+f.job("advance", j, "approve")
+said.append(spawn("approver"))
+approver = f.repo / ".claude/agents/approver.md"
+approver.write_text(approver.read_text() + "\nOne more rule.\n")
+said.append(spawn("approver"))
+got, evs = f.state(j)["provenance"], [e for e in events(j) if e["event"] == "spawn"]
+check("one provenance record and one spawn event per call, each with every field, and nothing printed",
+      len(got) == len(evs) == 7 and all(set(x) == FIELDS | {"round", "t"} for x in got)
+      and all({k: e[k] for k in FIELDS | {"round"}} == {k: x[k] for k in FIELDS | {"round"}} for e, x in zip(evs, got))
+      and not any(said), (got, evs, said))
+check("agent, round, model and effort: agent_models for the four pipeline agents, the routing for reviewers, null when unset",
+      [(x["agent"], x["round"], x["model"], x["effort"]) for x in got]
+      == [("intake", 0, None, None), ("spec-writer", 0, "opus", None), ("builder", 1, "sonnet", "high"),
+          ("reviewer-code", 1, "opus", "max"), ("reviewer-silent-failures", 1, "sonnet", None),
+          ("approver", 1, None, "low"), ("approver", 1, None, "low")], got)
+check("each spawn line has the stage it happened in",
+      [e["stage"] for e in evs] == ["intake", "spec", "build", "review", "review", "approve", "approve"], evs)
+check("the hashes are the files' and factory_commit the checkout's HEAD, clean",
+      got[0]["agent_sha256"] == sha(".claude/agents/intake.md") and got[0]["config_sha256"] == sha("factory/config.json")
+      and got[0]["skill_sha256"] == sha(".claude/skills/factory/SKILL.md") and got[0]["factory_commit"] == rev("HEAD")
+      and [x["factory_dirty"] for x in got] == [False] * 6 + [True], got)
+check("editing approver.md between two spawns changes only agent_sha256 and factory_dirty",
+      got[6]["agent_sha256"] == sha(".claude/agents/approver.md") != got[5]["agent_sha256"]
+      and {k for k in FIELDS if got[5][k] != got[6][k]} == {"agent_sha256", "factory_dirty"}, got[5:])
+f.git("checkout", "-q", "--", ".claude")
+
+before = (f.dir(j) / "job.json").read_bytes(), (f.dir(j) / "events.jsonl").read_bytes()
+bad = [f.job("spawned", *a, ok=False) for a in (("999-no-such-job", "intake"), (j, "nobody"), (j, "reviewer-db"), (j, "code"))]
+check("an unknown job, an unknown agent and a reviewer the job wasn't routed to: refused with a message, nothing recorded",
+      all(r.returncode != 0 and r.stderr.startswith("job: ") for r in bad)
+      and before == ((f.dir(j) / "job.json").read_bytes(), (f.dir(j) / "events.jsonl").read_bytes()), [r.stderr for r in bad])
+skill = f.repo / ".claude/skills/factory/SKILL.md"
+skill.rename(skill.with_suffix(".away"))
+r = with_git_failing("rev-parse HEAD", "spawned", j, "approver")
+skill.with_suffix(".away").rename(skill)
+x = f.state(j)["provenance"][-1]
+check("a file or a commit that can't be read: a warning, null, and the rest is recorded",
+      r.returncode == 0 and r.stderr.count("eval data: ") == 2 and x["skill_sha256"] is x["factory_commit"] is x["factory_dirty"] is None
+      and x["config_sha256"] == got[0]["config_sha256"], (r.stderr, x))
 
 check.finish()

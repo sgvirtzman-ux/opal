@@ -482,6 +482,18 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   both are maps with one entry per repo in `repos`.
 - `base_sha`: the commit the job's branch starts from, which is where
   `origin/<base>` was when the worktree was made.
+- `provenance`: a list with one record per agent spawned, so a result can be
+  tied to the config and prompt behind it. The orchestrator runs `factory/bin/job
+  spawned <id> <agent>` right before each fresh spawn; a `SendMessage` resume
+  adds none, since it keeps the prompt and model of its spawn. A record has the
+  `agent`, `round` and `t`; the `model` and `effort` the factory resolved
+  (`agent_models`, or the routing in `job.json` `agents` for a reviewer), `null`
+  when the frontmatter or Claude Code's default decides; `agent_sha256`,
+  `config_sha256` and `skill_sha256`, the hashes of the agent's file,
+  `config.json` and `SKILL.md`; and `factory_commit`, the commit checked out in
+  the folder that holds `factory/`, with `factory_dirty` `true` when any of the
+  three files isn't as that commit has it. A workspace folder that isn't a git
+  repo has `null` for both.
 
 A job for a reopened ticket records its own values. These fields decide
 nothing: one that can't be read is `null`, with a warning, and the move goes
@@ -507,8 +519,8 @@ network, so it installs by copying files like everything else.
 **Each job keeps an event log.** `job.json` holds only where a job stands now,
 so `factory/bin/job`'s `save()`, its only writer, also appends what each save
 changed to `factory/jobs/<job-id>/events.jsonl`, one compact JSON line per
-event, after the new `job.json` is in place: `created`, `baseline`, `gate`,
-`verdict`, `pr` and `stage`. Every line has `v` (1), `t` (UTC, milliseconds),
+event, after the new `job.json` is in place: `created`, `baseline`, `spawn`,
+`gate`, `verdict`, `pr` and `stage`. Every line has `v` (1), `t` (UTC, milliseconds),
 `job`, `event`, and the job's `stage`, `round` and `cost_usd` after it. A
 `stage` line to `needs-human` names its `cause` (`builder-blocked`,
 `gate-failed`, `rounds-exhausted`, `off-gated-commit`, `reviewer-failed`,
@@ -516,7 +528,8 @@ event, after the new `job.json` is in place: `created`, `baseline`, `gate`,
 `spec` for a held spec, names the `feedback` file;
 one to `parked` has its `reason` (`ticket closed` or `label removed`);
 the one from `intake` to `spec` has the `base_sha`, and the `created` line the
-`intake_sha`, as in `job.json`;
+`intake_sha`, as in `job.json`; a `spawn` line has the fields of its
+`provenance` record;
 `merged` or `delivered` marked by hand has `manual: true`. Lines hold ids,
 fixed values, numbers, the issue title and the PR URL, never free text. A
 failed append only warns, and the move is saved all the same. To read it:

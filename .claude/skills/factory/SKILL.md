@@ -163,6 +163,13 @@ run, never poll or wait yourself: before you end your turn, make sure exactly on
 queue watcher runs (see **Watching the queue**), then end your turn with a
 one-line status.
 
+Right before every fresh spawn, reviewers and respawns included, also run
+`factory/bin/job spawned <id> <agent>`, with the agent's `subagent_type`. It
+records the model, effort, prompt and config the agent runs with, and prints
+nothing. Don't run it before a `SendMessage`: a resumed agent keeps what it was
+spawned with. If it exits non-zero, tell the user the message as a warning and
+spawn the agent all the same.
+
 Every prompt starts with the job's header: the line `factory/bin/job header
 <id>` prints, copied exactly. It names the job folder, the workspace, the repo,
 the worktree, the branch, the base and the issue. Run it again after intake

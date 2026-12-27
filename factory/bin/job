@@ -118,6 +118,9 @@ Usage:
                                  builder or approver; prints nothing when it sets none
   job effort <agent>             the effort level (low, medium, high, xhigh, max) config.json
                                  agent_models sets for the same four; prints nothing when it sets none
+  job spawned <job> <agent>      record that <agent> (its subagent_type) is about to be spawned for the job: the
+                                 model, effort, prompt file and config it runs with, in job.json `provenance`
+                                 and events.jsonl. Prints nothing
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
   job check-tracker              check the tracker's and the code host's settings, on Jira with
@@ -515,15 +518,16 @@ def require_lease_not_elsewhere():
 # ---- Event log: factory/jobs/<job-id>/events.jsonl -------------------------
 #
 # save() appends a line for each thing this save changed: the job's stage and
-# PR from comparing it with the copy last loaded or saved, the gate results and
-# verdicts sync() queued (next_round() clears those before the save), and what
-# neither can tell (the escalation's cause, the feedback file, a move marked by
-# hand) from a note. None of it goes into job.json. The job's lock, taken in
-# load(), keeps appends from overlapping.
+# PR from comparing it with the copy last loaded or saved, the spawn
+# `job spawned` queued, the gate results and verdicts sync() queued
+# (next_round() clears those before the save), and what neither can tell (the
+# escalation's cause, the feedback file, a move marked by hand) from a note.
+# None of it goes into job.json. The job's lock, taken in load(), keeps
+# appends from overlapping.
 
-EVENTS = ("baseline", "created", "gate", "verdict", "pr", "stage")
+EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage")
 _on_disk = {}  # job id → the job as job.json holds it, as this process last read or wrote it
-_queued = {}  # job id → gate and verdict lines sync() found, for the next save
+_queued = {}  # job id → spawn, gate and verdict lines, for the next save
 _notes = {}  # job id → extra fields for the next save's stage line
 
 
@@ -1326,10 +1330,10 @@ def eval_warning(job, e):
     print(f"job: warning: {job['id']}: eval data: {' '.join(str(e).split())}", file=sys.stderr)
 
 
-def eval_git(job, repo, *args):
-    """A git command's output in the repo's own checkout, or None, with a warning, when it fails."""
+def eval_git(job, path, *args):
+    """A git command's output in the checkout at path, or None, with a warning, when it fails."""
     try:
-        return run(["git", *args], cwd=repo.path).stdout.strip()
+        return run(["git", *args], cwd=path).stdout.strip()
     except (Refused, OSError) as e:
         eval_warning(job, e)
         return None
@@ -1340,8 +1344,8 @@ def record_intake_checkout(job):
     differ from it as `intake_dirty`: one value, or in a workspace, where intake picks the repo, one per repo."""
     sha, dirty = {}, {}
     for name, repo in ws().repos.items():
-        sha[name] = eval_git(job, repo, "rev-parse", "HEAD")
-        changes = eval_git(job, repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
+        sha[name] = eval_git(job, repo.path, "rev-parse", "HEAD")
+        changes = eval_git(job, repo.path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
         dirty[name] = None if changes is None else bool(changes)
     if not ws().multi:
         (sha,), (dirty,) = sha.values(), dirty.values()
@@ -1351,7 +1355,7 @@ def record_intake_checkout(job):
 def record_base(job):
     """Save the commit the job's branch starts from as `base_sha`. That's origin/<base> as open_worktree() fetched
     it, or, for a branch an earlier attempt left, as it was then: the merge-base is right for both."""
-    job["base_sha"] = eval_git(job, repo_of(job), "merge-base", f"refs/heads/{job['branch']}",
+    job["base_sha"] = eval_git(job, repo_of(job).path, "merge-base", f"refs/heads/{job['branch']}",
                                f"refs/remotes/origin/{base(job)}")
 
 
@@ -3125,6 +3129,39 @@ def cmd_effort(agent):
         print(effort)
 
 
+def cmd_spawned(job, agent):
+    """Record what a fresh spawn of agent runs with, before it: a resume keeps its spawn's prompt and model."""
+    routed = job["agents"] or {}
+    reviewer = agent.removeprefix("reviewer-")
+    if agent in AGENT_MODELS:
+        setting = agent_setting(agent)
+    elif agent != reviewer and reviewer in routed.get("reviewers", {}):
+        setting = {"model": routed["reviewers"][reviewer], "effort": routed.get("effort", {}).get(reviewer)}
+    else:
+        die(f"spawned: {agent} isn't intake, spec-writer, builder, approver or reviewer-<r> for a reviewer "
+            f"{job['id']} was routed to")
+    files = {"agent": ROOT / ".claude" / "agents" / f"{agent}.md", "config": FACTORY / "config.json",
+             "skill": ROOT / ".claude" / "skills" / "factory" / "SKILL.md"}
+    hashes = {}
+    for name, path in files.items():
+        try:
+            hashes[f"{name}_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as e:
+            eval_warning(job, e)
+            hashes[f"{name}_sha256"] = None
+    commit = dirty = None
+    if not ws().multi or (ROOT / ".git").exists():  # a workspace's folder needn't be a git checkout
+        commit = eval_git(job, ROOT, "rev-parse", "HEAD")
+        changes = eval_git(job, ROOT, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                           "--ignored", "--", *(posix(p.relative_to(ROOT)) for p in files.values()))
+        dirty = None if commit is None or changes is None else bool(changes)
+    spawn = {"agent": agent, "model": setting.get("model"), "effort": setting.get("effort"), **hashes,
+             "factory_commit": commit, "factory_dirty": dirty}
+    job.setdefault("provenance", []).append({"round": job["round"], "t": now(), **spawn})
+    _queued.setdefault(job["id"], []).append({"event": "spawn", **spawn})
+    save(job)
+
+
 def cmd_comment(job, text):
     if not text.strip():
         die("no comment on stdin")
@@ -3248,6 +3285,8 @@ def main(argv):
             cmd_model(args[0])
         elif cmd == "effort" and len(args) == 1:
             cmd_effort(args[0])
+        elif cmd == "spawned" and len(args) == 2:
+            cmd_spawned(resolve(args[0]), args[1])
         elif cmd == "comment" and len(args) == 1:
             cmd_comment(resolve(args[0]), sys.stdin.read())
         elif cmd == "new-issue" and len(args) == 1:
