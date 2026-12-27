@@ -1,8 +1,9 @@
 """What job.json keeps so a finished job can be replayed and graded later, GitHub mode
 with a fake `gh`: the commits a job started from, the config and prompt each agent
-was spawned with, and the diffs its rounds judged and that landed (git mode too).
+was spawned with, and the diffs its rounds judged and that landed (git mode too),
+and its agents' transcripts.
 None of it may ever block a move."""
-import hashlib, json, os, re, shutil, sys
+import gzip, hashlib, json, os, re, shutil, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -432,5 +433,81 @@ check("git failing at handoff: a warning for each patch, unavailable, and the jo
 j = f.to_files_approved("7", "Files only", {"01-fix.sql": "UPDATE x SET y = 1;\n"})
 f.job("merge", j)
 check("a files job gets no patches", not list(f.dir(j).rglob("*.patch")) and "reference_patch" not in f.state(j), f.state(j))
+
+# ================= the agents' transcripts: transcripts/ ==================
+print("--- transcripts kept with the job")
+SUBAGENTS = f.work / "cfg" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(f.repo.resolve())) / "session-1" / "subagents"
+SUBAGENTS.mkdir(parents=True)
+
+
+def transcript(agent, jid, *more):
+    """A transcript whose prompt names jid's folder, with whatever follows as it is, and a sidecar. Returns its bytes."""
+    prompt = {"type": "user", "message": {"content": f"Job: {jid}. Job folder: {f.dir(jid).resolve().as_posix()}/. Go."}}
+    path = SUBAGENTS / f"agent-{agent}.jsonl"
+    path.write_bytes(json.dumps(prompt).encode() + b"\n" + b"".join(more))
+    (SUBAGENTS / f"agent-{agent}.meta.json").write_text('{"agentType": "intake"}')
+    return path.read_bytes()
+
+
+def kept(jid):
+    """What the job's transcripts/ holds: {file name: its bytes, unzipped}."""
+    d = f.dir(jid) / "transcripts"
+    return {p.name: gzip.decompress(p.read_bytes()) if p.suffix == ".gz" else p.read_bytes()
+            for p in (d.iterdir() if d.is_dir() else [])}
+
+
+S = json.loads(state.read_text())
+S["issues"].update({str(n): {"title": f"Transcripts {n}", "body": "b", "author": "alice", "labels": ["factory"],
+                             "state": "OPEN", "comments": []} for n in range(20, 26)})
+state.write_text(json.dumps(S))
+META = b'{"agentType": "intake"}'
+j, other = f.to_handoff_ready("20", "Transcripts", "t20.txt"), create("21")
+RAW = b"not json, \xff not UTF-8 either\r\n{cut off"
+one = transcript("a1", j, RAW)
+transcript("b1", other)
+(SUBAGENTS / "agent-a10.meta.json").write_text("someone else's")
+f.job("sync", j)
+check("nothing is kept while the job runs", kept(j) == {}, list(kept(j)))
+f.job("merge", j)
+check("handoff: exactly the job's transcripts, their bytes as they are, with their sidecars",
+      f.state(j)["stage"] == "handoff" and kept(j) == {"agent-a1.jsonl.gz": one, "agent-a1.meta.json": META}, kept(j))
+f.job("feedback", j, stdin="More.\n")
+two = transcript("a2", j)
+f.commit_and_push(j, "t20b.txt", "x\n")
+f.job("advance", j, "gate"); f.bin("gate", j); f.job("advance", j, "review"); f.pass_reviews(j); f.job("advance", j, "approve")
+grown = transcript("a2", j, b"more\n")
+(SUBAGENTS / "agent-a1.jsonl").unlink()  # Claude Code's cleanup
+(f.dir(j) / "decision.md").write_text("ESCALATE\n\n## Summary\n- a question\n")
+f.job("advance", j, "needs-human")
+want = {"agent-a1.jsonl.gz": one, "agent-a1.meta.json": META, "agent-a2.jsonl.gz": grown, "agent-a2.meta.json": META}
+check("needs-human after another round: the new transcript is added and the first, gone from Claude Code, stays",
+      f.state(j)["stage"] == "needs-human" and kept(j) == want, kept(j))
+grown = transcript("a2", j, b"more\nand more\n")
+f.job("merged", j)
+check("merged: a transcript that grew is refreshed", f.state(j)["stage"] == "merged"
+      and kept(j) == {**want, "agent-a2.jsonl.gz": grown}, kept(j))
+(f.dir(other) / "intake.md").write_text("DECISION: REJECT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- no\n")
+f.job("advance", other, "rejected")
+check("rejected by intake: that job's own transcript, and not the first job's",
+      set(kept(other)) == {"agent-b1.jsonl.gz", "agent-b1.meta.json"}, kept(other))
+j = create("22")
+good = transcript("c1", j)
+transcript("c2", j)
+(f.dir(j) / "transcripts").mkdir()
+(f.dir(j) / "transcripts/agent-c2.jsonl.gz.tmp").mkdir()  # so writing the copy fails
+(f.dir(j) / "intake.md").write_text("DECISION: REJECT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- no\n")
+r = f.job("advance", j, "rejected", ok=False)
+check("a copy that fails: a warning naming it, the others are kept and the move is saved",
+      r.returncode == 0 and f.state(j)["stage"] == "rejected" and "agent-c2.jsonl wasn't kept" in r.stderr
+      and gzip.decompress((f.dir(j) / "transcripts/agent-c1.jsonl.gz").read_bytes()) == good, r.stderr)
+j = create("23")
+(f.dir(j) / "intake.md").write_text("DECISION: REJECT\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- no\n")
+real = f.env["CLAUDE_CONFIG_DIR"]
+f.env["CLAUDE_CONFIG_DIR"] = str(f.work / ("x" * 300))  # too long a name to list; Python 3.10 raises, later ones may not
+r = f.job("advance", j, "rejected", ok=False)
+f.env["CLAUDE_CONFIG_DIR"] = real
+check("transcripts that can't be listed: the move is saved all the same, and nothing is kept",
+      r.returncode == 0 and f.state(j)["stage"] == "rejected" and not kept(j)
+      and ("no transcripts were kept" in r.stderr or sys.version_info > (3, 10, 99)), r.stderr)
 
 check.finish()

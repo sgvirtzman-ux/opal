@@ -101,6 +101,7 @@ through the scripts. `factory/jobs/` is runtime state.
 <root>/factory/jobs/<job-id>/round-<N>/deliverables/    the files as round N's gate passed them
 <root>/factory/jobs/<job-id>/decision.md                APPROVE or ESCALATE
 <root>/factory/jobs/<job-id>/reference.patch            the diff that was handed off or merged
+<root>/factory/jobs/<job-id>/transcripts/               copies of the job's agent transcripts; never read them
 <root>/factory/jobs/<job-id>/feedback-<k>.md            the user's feedback on an escalated job or a held spec
 <root>/.worktrees/<job-id>/                    the job's worktree, on the job's branch
 <root>/.worktrees/<repo>/<job-id>/             the same, in a workspace

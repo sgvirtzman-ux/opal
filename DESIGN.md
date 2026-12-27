@@ -520,11 +520,21 @@ A patch over 5 MB isn't cut short: its file holds `git diff --stat` instead,
 after a first line that starts `PATCH TOO LARGE` and gives the size. A job that
 delivers only files has no patches; `round-<N>/deliverables/` is its record.
 
+And it keeps `transcripts/`, the only record of what each agent read, ran and
+reasoned, because Claude Code deletes its own copies after `cleanupPeriodDays`
+(30 by default). Each time a job finishes or starts to wait on someone,
+`factory/bin/job` copies in every subagent transcript the job's cost counts,
+found by the same `Job folder:` match, as `agent-<id>.jsonl.gz`, and whatever
+Claude Code keeps beside it under the same `agent-<id>` name as it is. A later
+finish adds new transcripts and refreshes ones that grew, and none is deleted.
+The bytes are copied unread: their format is Claude Code's, not the factory's,
+and it can change.
+
 A job for a reopened ticket records its own values. None of this decides
 anything: a field that can't be read is `null` (`reference_patch` is
-`unavailable`), a patch that can't be written is left out, each with a
-warning, and the move goes on. Jobs from before a field existed don't have it,
-so a reader takes a missing one, like `null`, as unknown.
+`unavailable`), a patch or transcript that can't be written is left out, each
+with a warning, and the move goes on. Jobs from before a field existed don't
+have it, so a reader takes a missing one, like `null`, as unknown.
 
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works

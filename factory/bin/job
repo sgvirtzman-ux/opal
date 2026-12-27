@@ -132,6 +132,7 @@ id means its latest job: a reopened issue has one job per time it was built.
 
 import contextlib
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -1183,6 +1184,29 @@ def valid_usage(msg):
             and (split is None or isinstance(split, dict) and counts(split, "ephemeral_1h_input_tokens")))
 
 
+def names_job(path, f, job):
+    """Whether the transcript, open at its start, belongs to the job: its prompt names the job's folder. Leaves f
+    after the prompt. What the job's cost counts and what keep_transcripts() keeps both go by this."""
+    for line in f:
+        try:
+            entry = json.loads(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            transcript_warning(path, "skipped, its prompt can't be read (invalid UTF-8)")
+            return False
+        except ValueError:
+            return False
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("type") == "user" and "message" in entry:
+            try:
+                prompt = prompt_text(entry)
+            except TypeError:
+                transcript_warning(path, "skipped, its prompt can't be read (a text block isn't text)")
+                return False
+            return prompt is not None and f"Job folder: {posix(job_dir(job['id']))}/" in prompt
+    return False
+
+
 def usage(job):
     """API-equivalent cost and token total of every subagent whose prompt names this job's folder.
 
@@ -1201,31 +1225,13 @@ def usage(job):
     per command. A line that isn't a JSON object, such as a last line still being written,
     is skipped silently. sync() handles anything this raises.
     """
-    needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
     total, total_tokens = 0.0, 0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         usage_by_message = {}
         try:
             with path.open("rb") as f:  # decoded line by line, so a bad byte costs only its own line
-                prompt = None
-                for line in f:
-                    try:
-                        entry = json.loads(line.decode("utf-8"))
-                    except UnicodeDecodeError:
-                        transcript_warning(path, "skipped, its prompt can't be read (invalid UTF-8)")
-                        break
-                    except ValueError:
-                        break
-                    if not isinstance(entry, dict):
-                        break
-                    if entry.get("type") == "user" and "message" in entry:
-                        try:
-                            prompt = prompt_text(entry)
-                        except TypeError:
-                            transcript_warning(path, "skipped, its prompt can't be read (a text block isn't text)")
-                        break
-                if prompt is None or needle not in prompt:
+                if not names_job(path, f, job):
                     continue
                 for line in f:
                     try:
@@ -1406,6 +1412,35 @@ def record_reference(job, stage):
             eval_warning(job, e)
         with contextlib.suppress(OSError):
             dest.unlink(missing_ok=True)  # the handoff's: what landed may differ
+
+
+def keep_transcripts(job):
+    """Copy the job's agent transcripts into its folder's transcripts/, since Claude Code deletes its own after a
+    while: the bytes as they are, gzipped, and the files kept beside a transcript under the same agent-<id> name.
+    A transcript copied before is copied again only once it has grown, and none is ever deleted."""
+    dest = job_dir(job["id"]) / "transcripts"
+    try:
+        paths = list(transcripts_dir().glob("*/subagents/agent-*.jsonl"))
+    except Exception as e:  # the folder can change, or not be readable, while it's listed
+        return eval_warning(job, f"no transcripts were kept: {type(e).__name__}: {e}")
+    for path in paths:
+        try:
+            with path.open("rb") as f:
+                if not names_job(path, f, job):
+                    continue
+                dest.mkdir(exist_ok=True)
+                kept, tmp = dest / f"{path.name}.gz", dest / f"{path.name}.gz.tmp"
+                # A gzip file ends with the size of what it holds.
+                if not kept.exists() or int.from_bytes(kept.read_bytes()[-4:], "little") < path.stat().st_size:
+                    f.seek(0)
+                    with gzip.open(tmp, "wb") as out:
+                        shutil.copyfileobj(f, out)
+                    tmp.replace(kept)
+            for beside in path.parent.glob(f"{path.stem}.*"):
+                if beside != path and beside.is_file():
+                    shutil.copyfile(beside, dest / beside.name)
+        except Exception as e:  # not only an OSError: names_job() reads a format that isn't documented
+            eval_warning(job, f"transcript {posix(path)} wasn't kept: {type(e).__name__}: {e}")
 
 
 # ---- Transitions -----------------------------------------------------------
@@ -2292,6 +2327,8 @@ def finish(job, stage):
         job.pop("parked", None)
     if stage in TERMINAL:
         remove_worktree(job)
+    if stage in TERMINAL | WAITING:
+        keep_transcripts(job)
 
     job["ended"] = now() if stage in TERMINAL | WAITING else None
     return job
