@@ -85,6 +85,9 @@ check("check-tracker covers every repo's origin and PR link",
 ticket(1, "Change B")
 j1 = job("create", "PROJ-1").stdout.strip()
 check("branch_format gives the team's convention", st(j1)["branch"] == "dev_PROJ-1_change-b", st(j1)["branch"])
+heads = {n: git("rev-parse", "HEAD", cwd=wsroot / n).strip() for n in REPOS}
+check("intake_sha and intake_dirty are maps with every configured repo",
+      st(j1)["intake_sha"] == heads and st(j1)["intake_dirty"] == dict.fromkeys(REPOS, False), st(j1))
 check("workspace job starts with no repo and no worktree", st(j1)["repo"] is None and st(j1)["worktree"] is None, st(j1))
 r = job("header", j1)
 check("header before intake: no repo yet, job folder present",
@@ -134,7 +137,11 @@ check("merge in repo-b detected: merged, QA Ready, worktree gone",
 
 # A label fixes the repo, whatever intake says.
 ticket(2, "Labeled for C", labels=("factory", "factory:repo-c"))
+(wsroot / "repo-a/README.md").write_text("edited\n")
 j2 = job("create", "PROJ-2").stdout.strip()
+git("checkout", "-q", "README.md", cwd=wsroot / "repo-a")
+check("intake_dirty is true only for the repo with a tracked change",
+      st(j2)["intake_dirty"] == {"repo-a": True, "repo-b": False, "repo-c": False}, st(j2)["intake_dirty"])
 check("issue.md tells intake the label fixed the repo", "fixed to `repo-c`" in (jd(j2) / "issue.md").read_text())
 accept(j2, "repo-a")
 job("advance", j2, "spec")

@@ -471,6 +471,23 @@ orchestrator's own tokens are still unattributed to any job. The
 transcript format isn't a documented interface, so a Claude Code update could
 break this.
 
+**A job records what replaying it needs.** Grading the factory on past jobs
+means putting a repo back the way an agent saw it, after the branch is merged
+and deleted. So `factory/bin/job` saves these in `job.json`:
+
+- `intake_sha`: the commit checked out in the repo intake reads, when the job
+  was created. `intake_dirty` is `true` when tracked files there had
+  uncommitted changes, so the commit alone isn't what intake read. Untracked
+  and ignored files don't count. In a workspace, where intake picks the repo,
+  both are maps with one entry per repo in `repos`.
+- `base_sha`: the commit the job's branch starts from, which is where
+  `origin/<base>` was when the worktree was made.
+
+A job for a reopened ticket records its own values. These fields decide
+nothing: one that can't be read is `null`, with a warning, and the move goes
+on. Jobs from before a field existed don't have it, so a reader takes a
+missing one, like `null`, as unknown.
+
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works
 (`factory/floor.html`) is for watching it. Both are static pages, served on
@@ -498,6 +515,8 @@ event, after the new `job.json` is in place: `created`, `baseline`, `gate`,
 `approver`, `merge-failed`); one back to `build` after feedback, or back to
 `spec` for a held spec, names the `feedback` file;
 one to `parked` has its `reason` (`ticket closed` or `label removed`);
+the one from `intake` to `spec` has the `base_sha`, and the `created` line the
+`intake_sha`, as in `job.json`;
 `merged` or `delivered` marked by hand has `manual: true`. Lines hold ids,
 fixed values, numbers, the issue title and the PR URL, never free text. A
 failed append only warns, and the move is saved all the same. To read it:

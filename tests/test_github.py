@@ -28,6 +28,8 @@ def scenario(files, label):
     for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
+    for a in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):  # `job create` reads the checkout's commit
+        subprocess.run(["git", *a], cwd=repo, env=BASE_ENV, check=True)
     state, log = work / "state.json", work / "gh.log"
     state.write_text(json.dumps(INITIAL)); log.write_text("")
     env = dict(BASE_ENV, PATH=f"{FAKE_BIN}{os.pathsep}{os.environ['PATH']}", FAKE_GH_STATE=str(state),
@@ -60,7 +62,7 @@ def scenario(files, label):
     run("reject", jid, stdin="Not now.\n")
     run("summary")
     job_json = json.loads((jd / "job.json").read_text())
-    for k in ("started", "ended"):
+    for k in ("started", "ended", "intake_sha"):  # intake_sha: each run commits its own copy of the repo
         job_json.pop(k, None)
     job_json = json.loads(json.dumps(job_json).replace(work.as_posix(), "<work>").replace(str(work), "<work>"))
     return [json.loads(l) for l in log.read_text().splitlines()], out, issue_md, job_json, json.loads(state.read_text())

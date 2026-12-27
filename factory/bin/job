@@ -569,7 +569,7 @@ def log_events(job):
             lines.append(line("baseline", before, before["cost_usd"], gate=before["gate"], reviews=before["reviews"]))
         if before is None:
             lines.append(line("created", job, job["cost_usd"], issue_ref=job["issue_ref"], title=job["title"],
-                              **{k: job[k] for k in ("reopen_of", "split_from") if k in job}))
+                              **{k: job[k] for k in ("reopen_of", "split_from", "intake_sha") if k in job}))
         prior = before or job  # gate, verdict and pr lines carry the stage and round they happened in
         for q in sorted(queued, key=lambda q: EVENTS.index(q["event"])):
             lines.append(line(q["event"], prior, job["cost_usd"], **{k: v for k, v in q.items() if k != "event"}))
@@ -1315,6 +1315,46 @@ def sync(job):
     return job
 
 
+# ---- Eval data: what replaying the job later needs ---------------------------
+#
+# job.json also records where a job started, so it can be replayed once its
+# branch is gone. None of it decides a move: a value that can't be read is
+# saved as null, with a warning, and the job goes on.
+
+
+def eval_warning(job, e):
+    print(f"job: warning: {job['id']}: eval data: {' '.join(str(e).split())}", file=sys.stderr)
+
+
+def eval_git(job, repo, *args):
+    """A git command's output in the repo's own checkout, or None, with a warning, when it fails."""
+    try:
+        return run(["git", *args], cwd=repo.path).stdout.strip()
+    except (Refused, OSError) as e:
+        eval_warning(job, e)
+        return None
+
+
+def record_intake_checkout(job):
+    """Save the commit intake reads, each repo's own checkout, as `intake_sha`, and whether tracked files there
+    differ from it as `intake_dirty`: one value, or in a workspace, where intake picks the repo, one per repo."""
+    sha, dirty = {}, {}
+    for name, repo in ws().repos.items():
+        sha[name] = eval_git(job, repo, "rev-parse", "HEAD")
+        changes = eval_git(job, repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
+        dirty[name] = None if changes is None else bool(changes)
+    if not ws().multi:
+        (sha,), (dirty,) = sha.values(), dirty.values()
+    job["intake_sha"], job["intake_dirty"] = sha, dirty
+
+
+def record_base(job):
+    """Save the commit the job's branch starts from as `base_sha`. That's origin/<base> as open_worktree() fetched
+    it, or, for a branch an earlier attempt left, as it was then: the merge-base is right for both."""
+    job["base_sha"] = eval_git(job, repo_of(job), "merge-base", f"refs/heads/{job['branch']}",
+                               f"refs/remotes/origin/{base(job)}")
+
+
 # ---- Transitions -----------------------------------------------------------
 
 
@@ -1908,6 +1948,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
                 open_subtask(job)
             # Each step from here on can be run again: a move that stopped part way is retried as a whole.
             open_worktree(job)
+            record_base(job)
             if not job.get("accept_posted"):
                 tracker().comment(track(job), f"{title}\n\n{intake_body()}")
                 job["accept_posted"] = True
@@ -1915,6 +1956,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
             tracker_step(job, f"{track_ref(job)} wasn't moved to its in-progress status", tracker().on_started)
             if splits:
                 file_splits(job, splits)
+            event_note(job, base_sha=job["base_sha"])  # after the saves above: each one clears the notes
         else:  # on the issue: it has no sub-task yet
             tracker().comment(track(job), f"{title}\n\n{intake_body()}")
             if stage == "needs-info":
@@ -2383,6 +2425,7 @@ def cmd_create(arg):
         job["split_from"] = track_ref(parent)
     try:
         write_issue_md(job)
+        record_intake_checkout(job)
         save(job)
     except BaseException:
         # A half-made job folder would hold the job id and confuse the next
