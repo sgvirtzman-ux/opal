@@ -20,7 +20,7 @@ JOB_KEYS = {"id", "issue", "issue_ref", "title", "issue_url", "pr_title_prefix",
             "cost_usd", "tokens", "started", "ended", "reopened", "reopen_of", "refiled_from", "split_from", "split_issues",
             "ticket", "ticket_ref", "ticket_url", "parent", "issue_author", "deliverable", "pushed_head", "merge_sync",
             "merge_submitted", "deliveries", "worktree_left", "put_back", "repo_label", "parked",
-            "accept_posted", "splits_noted", "intake_sha", "intake_dirty", "base_sha", "provenance"}
+            "accept_posted", "splits_noted", "intake_sha", "intake_dirty", "base_sha", "provenance", "reference_patch", "reference_patch_reason"}
 T = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 TORN = b'{"v":1,"t":"2026-'
 SQL = {"01-add-column.sql": "BEGIN;\nALTER TABLE notary ADD COLUMN region text;\nCOMMIT;\n",

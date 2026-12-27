@@ -177,6 +177,7 @@ factory/
   lib/workspace.py            one repo, or a workspace of several: where each job builds
   lib/shell.py                which bash runs the checks (Git Bash on Windows, never WSL)
   lib/deliverables.py         files a job hands over instead of code: SQL scripts, data
+  lib/patches.py              the diffs kept in a job's folder: what each round judged, what landed
   dashboard.html              Opal, the board
   floor.html                  Opal Works, the same jobs as an island to watch (read-only)
   floor/                      its scripts: data, world state, the alarm, sound, settings, the art and the cast, the demo

@@ -1,7 +1,8 @@
 """What job.json keeps so a finished job can be replayed and graded later, GitHub mode
-with a fake `gh`: the commits a job started from, and the config and prompt each
-agent was spawned with. None of it may ever block a move."""
-import hashlib, json, os, shutil, sys
+with a fake `gh`: the commits a job started from, the config and prompt each agent
+was spawned with, and the diffs its rounds judged and that landed (git mode too).
+None of it may ever block a move."""
+import hashlib, json, os, re, shutil, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -24,8 +25,9 @@ def patch(cfg):
     cfg["tracker"] = {"type": "github"}; cfg["codehost"] = {"type": "github"}; cfg["concurrency"] = 50
 
 
-f = Factory("eval-data", patch, {"PATH": f"{bindir}{os.pathsep}{FAKE_BIN}{os.pathsep}{os.environ['PATH']}",
-                                 "FAKE_GH_STATE": str(state), "FAKE_GH_LOG": str(log)})
+ENV = {"PATH": f"{bindir}{os.pathsep}{FAKE_BIN}{os.pathsep}{os.environ['PATH']}",
+       "FAKE_GH_STATE": str(state), "FAKE_GH_LOG": str(log)}
+f = Factory("eval-data", patch, ENV)
 
 
 def events(jid):
@@ -33,9 +35,10 @@ def events(jid):
 
 
 def with_git_failing(what, *args):
+    """`job <args>`, or `gate <job>` when the first of args is None, with a git command failing."""
     f.env["GIT_FAILS"] = what
     try:
-        return f.job(*args, ok=False)
+        return f.job(*args, ok=False) if args[0] else f.bin("gate", *args[1:], ok=False)
     finally:
         del f.env["GIT_FAILS"]
 
@@ -203,5 +206,231 @@ x = f.state(j)["provenance"][-1]
 check("a file or a commit that can't be read: a warning, null, and the rest is recorded",
       r.returncode == 0 and r.stderr.count("eval data: ") == 2 and x["skill_sha256"] is x["factory_commit"] is x["factory_dirty"] is None
       and x["config_sha256"] == got[0]["config_sha256"], (r.stderr, x))
+
+# ================= the diffs: diff.patch, merge-diff.patch, reference.patch ==================
+print("--- the diff each round was judged on")
+
+
+def applied(patch, base, name):
+    """The tree `git apply` makes of the patch on a clean checkout of base."""
+    wt = f.work / name
+    f.git("worktree", "add", "-q", "--detach", str(wt), base)
+    f.git("apply", "--check", "--whitespace=nowarn", str(patch), cwd=wt)
+    f.git("apply", "--index", "--whitespace=nowarn", str(patch), cwd=wt)
+    return f.git("write-tree", cwd=wt).strip()
+
+
+def tree(commit, cwd=None):
+    return rev(f"{commit}^{{tree}}", cwd)
+
+
+def to_gate(issue, change):
+    """A job whose build is what change(worktree) leaves, committed and pushed, in the gate stage."""
+    jid = create(issue)
+    accept(jid)
+    f.job("advance", jid, "spec")
+    (f.dir(jid) / "spec.md").write_text(f"# Job {issue}\n")
+    f.job("advance", jid, "build")
+    wt = Path(f.state(jid)["worktree"])
+    change(wt)
+    f.git("add", "-A", cwd=wt); f.git("commit", "-qm", f"job {issue}", cwd=wt)
+    f.git("push", "-q", "-u", "origin", f.state(jid)["branch"], cwd=wt)
+    (f.dir(jid) / "build.md").write_text(f"STATUS: READY\n\n## Summary\n- job {issue}\n")
+    f.job("advance", jid, "gate")
+    return jid
+
+
+def awkward(wt):
+    """Every kind of change a patch can lose: binary, not UTF-8, CRLF, a rename, a delete, a mode, no final newline."""
+    (wt / "blob.bin").write_bytes(bytes(range(256)) * 20)
+    (wt / "latin1.txt").write_bytes(b"caf\xe9\r\nmore\r\n")
+    (wt / "DESIGN.md").rename(wt / "DESIGN2.md")
+    (wt / "LICENSE").unlink()
+    (wt / "README.md").chmod(0o755)
+    (wt / "end.txt").write_text("no newline")
+
+
+for key, value in (("color.ui", "always"), ("diff.noprefix", "true"), ("diff.external", "false")):
+    f.git("config", key, value)  # a user's git config, which mustn't reach the patch
+k = to_gate("8", awkward)
+f.team_commit_on_main("meanwhile.txt")
+r = f.bin("gate", k)
+rd, s = f.dir(k) / "round-1", f.state(k)
+check("the gate writes diff.patch: on base_sha it applies cleanly and gives the gated commit's tree",
+      applied(rd / "diff.patch", s["base_sha"], "apply-1") == tree(f.gated(k)), (rd / "diff.patch").read_bytes()[:300])
+check("...and says nothing of it in its output or checks.md",
+      r.stdout.count("\n") == 1 and not r.stderr and "patch" not in r.stdout + (rd / "checks.md").read_text(), (r.stdout, r.stderr))
+f.job("advance", k, "review"); f.pass_reviews(k); f.job("advance", k, "approve")
+(f.dir(k) / "decision.md").write_text("APPROVE\n\n## Summary\n- good\n")
+f.job("merge", k)
+merged = next(l for l in (rd / "merge-checks.md").read_text().splitlines() if l.startswith("COMMIT: "))[8:]
+check("job merge writes merge-diff.patch: the synced commit against the base it was synced with; diff.patch stays",
+      merged != f.gated(k) and applied(rd / "merge-diff.patch", "origin/main", "apply-2") == tree(merged)
+      and (rd / "diff.patch").exists(), merged)
+
+big = to_gate("9", lambda wt: (wt / "big.txt").write_text("0123456789abcdef\n" * 330_000))
+f.bin("gate", big)
+text = (f.dir(big) / "round-1/diff.patch").read_text()
+check("a diff over 5 MB: a first line that says so with its size, then git diff --stat",
+      re.match(r"PATCH TOO LARGE: \d{7} bytes, ", text) and "big.txt | 330000 +" in text and len(text) < 1000, text[:500])
+f.git("config", "--unset", "diff.external")
+r = with_git_failing("diff-tree", None, big)
+check("a patch that can't be written: a warning, the verdict stands, and the earlier run's patch is gone",
+      r.returncode == 0 and "GATE: PASS" in r.stdout and "gate: warning: diff.patch wasn't kept" in r.stderr
+      and not list((f.dir(big) / "round-1").glob("diff.patch*")), (r.stdout, r.stderr))
+
+print("--- the diff that landed, GitHub mode")
+check("a GitHub merge git can't find on the base: no file, unavailable, and the reason, with no warning",
+      not (f.dir(k) / "reference.patch").exists() and f.state(k)["reference_patch"] == "unavailable"
+      and "on main" in f.state(k)["reference_patch_reason"], f.state(k))
+m = f.to_review("10", "Merged by hand", "f10.txt")
+f.team_commit_on_main("before-10.txt")
+f.team_merge(f.state(m)["branch"], "no-ff")
+landed = rev("main", f.team)
+f.team_commit_on_main("after-10.txt")
+S = json.loads(state.read_text())
+S["prs"][str(f.state(m)["pr"])]["state"] = "MERGED"
+state.write_text(json.dumps(S))
+f.job("queue")
+s = f.state(m)
+check("a PR merged by hand, found by the sweep: the merge commit's diff against its first parent",
+      s["stage"] == "merged" and s["reference_patch"] == f"{rev(landed + '^1')}..{landed}"
+      and applied(f.dir(m) / "reference.patch", landed + "^1", "apply-3") == tree(landed), s)
+
+print("--- the diff that landed, git mode")
+
+
+def git_mode(cfg):
+    patch(cfg); cfg["codehost"] = {"type": "git"}
+
+
+f = Factory("eval-data-git", git_mode, ENV)
+state.write_text(json.dumps({"issues": {str(n): {"title": f"Git job {n}", "body": "b", "author": "alice", "labels": ["factory"],
+                                                 "state": "OPEN", "comments": []} for n in range(1, 14)}}))
+
+
+def handed(issue):
+    jid = f.to_handoff_ready(issue, f"Job {issue}", f"g{issue}.txt", f"g{issue}b.txt")
+    f.team_commit_on_main(f"base{issue}.txt")
+    f.job("merge", jid)
+    return jid
+
+
+j1 = handed("1")
+s = f.state(j1)
+check("handoff: reference.patch is the branch as handed over, against the base it was synced with",
+      s["stage"] == "handoff" and s["reference_patch"] == f"{rev('origin/main')}..{s['pushed_head']}"
+      and applied(f.dir(j1) / "reference.patch", "origin/main", "apply-1") == tree(s["pushed_head"]), s)
+for issue, how in (("2", "no-ff"), ("3", "rebase"), ("4", "ff")):
+    j = handed(issue)
+    head = f.state(j)["pushed_head"]
+    if how != "ff":
+        f.team_commit_on_main(f"between{issue}.txt")
+    before = rev("origin/main", f.team) if how != "ff" else rev("main", f.team)
+    if how == "ff":
+        f.git("fetch", "-q", "origin", cwd=f.team)
+        f.git("push", "-q", "origin", f"{head}:main", cwd=f.team)
+    else:
+        f.team_merge(f.state(j)["branch"], how)
+    f.git("fetch", "-q", "origin")
+    after = rev("origin/main")
+    f.git("pull", "-q", "origin", "main", cwd=f.team)
+    f.team_commit_on_main(f"after{issue}.txt")
+    r = f.job("queue")
+    s = f.state(j)
+    check(f"a {how} merge, found by the sweep: reference.patch is what landed, whatever else did",
+          s["stage"] == "merged" and s["reference_patch"] == f"{before}..{after}" and "reference_patch_reason" not in s
+          and "eval data" not in r.stderr and applied(f.dir(j) / "reference.patch", before, f"apply-{issue}") == tree(after),
+          (s, before, after, r.stderr))
+
+
+def added_by_a_person(jid, filename):
+    """A teammate's commit pushed to the job's branch after the hand-off."""
+    branch = f.state(jid)["branch"]
+    f.git("fetch", "-q", "origin", cwd=f.team); f.git("checkout", "-q", "-B", "fix", f"origin/{branch}", cwd=f.team)
+    (f.team / filename).write_text("fix\n")
+    f.git("add", filename, cwd=f.team); f.git("commit", "-qm", "fix in review", cwd=f.team)
+    f.git("push", "-q", "origin", f"fix:{branch}", cwd=f.team); f.git("checkout", "-q", "main", cwd=f.team)
+
+
+for issue, how in (("8", "rebase"), ("9", "ff")):
+    j = handed(issue)
+    added_by_a_person(j, f"fix{issue}.txt")
+    f.git("pull", "-q", "origin", "main", cwd=f.team)
+    if how == "rebase":
+        f.team_commit_on_main(f"between{issue}.txt")
+    before = rev("main", f.team)
+    if how == "rebase":
+        f.team_merge(f.state(j)["branch"], how)
+    else:
+        f.git("push", "-q", "origin", "fix:main", cwd=f.team)
+    f.job("queue")
+    s, after = f.state(j), rev("origin/main")
+    check(f"a person's commit on the branch before a {how} merge is part of what landed",
+          s["reference_patch"] == f"{before}..{after}" and f"fix{issue}.txt" in (f.dir(j) / "reference.patch").read_text()
+          and applied(f.dir(j) / "reference.patch", before, f"apply-{issue}") == tree(after), (s, before, after))
+
+
+def push(line):
+    f.git("push", "-q", "origin", line, cwd=f.team)
+
+
+j = handed("11")
+f.team_merge(f.state(j)["branch"], "no-ff")
+landed = rev("main", f.team)
+f.team_commit_on_main("others11.txt")
+push(f"main:{f.state(j)['branch']}")
+f.job("queue")
+check("the branch moved up to the base after the merge: still the job's merge alone",
+      f.state(j)["reference_patch"] == f"{rev(landed + '^1')}..{landed}", (f.state(j), landed))
+j = handed("12")
+f.git("pull", "-q", "origin", "main", cwd=f.team)
+f.team_commit_on_main("others12.txt")
+added_by_a_person(j, "fix12.txt")
+f.git("checkout", "-q", "fix", cwd=f.team); f.git("merge", "-q", "--no-edit", "main", cwd=f.team)
+push("fix:main"); push(f"fix:{f.state(j)['branch']}"); f.git("checkout", "-q", "main", cwd=f.team)
+f.job("queue")
+s = f.state(j)
+check("the base merged into the branch, then fast-forwarded to it: unavailable, not a patch with others' work",
+      s["stage"] == "merged" and s["reference_patch"] == "unavailable" and "fast-forwarded" in s["reference_patch_reason"], s)
+f.git("pull", "-q", "origin", "main", cwd=f.team)
+j = handed("13")
+handed_over = f.state(j)["reference_patch"]
+f.git("fetch", "-q", "origin", cwd=f.team)
+push(f"{f.state(j)['pushed_head']}:main")
+added_by_a_person(j, "late13.txt")
+f.job("queue")
+check("a commit pushed to the branch after a fast-forward isn't part of what landed",
+      f.state(j)["reference_patch"] == handed_over, (f.state(j), handed_over))
+j = handed("10")
+f.git("pull", "-q", "origin", "main", cwd=f.team)
+f.git("checkout", "-q", "-b", "colleague", cwd=f.team)
+(f.team / "local.txt").write_text("x\n")
+f.git("add", "local.txt", cwd=f.team); f.git("commit", "-qm", "local work", cwd=f.team)
+f.team_merge(f.state(j)["branch"], "no-ff")
+landed = rev("main", f.team)
+f.git("checkout", "-q", "colleague", cwd=f.team)
+f.git("merge", "-q", "--no-ff", "-m", "Merge branch 'main' of origin", "main", cwd=f.team)
+f.git("push", "-q", "origin", "colleague:main", cwd=f.team); f.git("checkout", "-q", "main", cwd=f.team)
+f.job("queue")
+check("a colleague's `git pull` merge pushed over the job's own: still the job's merge, without their work",
+      f.state(j)["reference_patch"] == f"{rev(landed + '^1')}..{landed}"
+      and "local.txt" not in (f.dir(j) / "reference.patch").read_text(), (f.state(j), landed))
+j = handed("5")
+f.team_merge(f.state(j)["branch"], "squash")
+r = f.job("merged", j)
+s = f.state(j)
+check("a squash merge, marked by hand: unavailable with the reason, the handoff's patch gone, and no warning",
+      s["stage"] == "merged" and s["reference_patch"] == "unavailable" and "squash" in s["reference_patch_reason"]
+      and not (f.dir(j) / "reference.patch").exists() and not r.stderr, (s, r.stderr))
+j = f.to_handoff_ready("6", "Failing", "g6.txt")
+r = with_git_failing("diff-tree", "merge", j)
+s = f.state(j)
+check("git failing at handoff: a warning for each patch, unavailable, and the job is handed off",
+      s["stage"] == "handoff" and s["reference_patch"] == "unavailable" and "planted failure" in s["reference_patch_reason"]
+      and "gate: warning: merge-diff.patch wasn't kept" in r.stderr and f"job: warning: {j}: eval data: " in r.stderr, (s, r.stderr))
+j = f.to_files_approved("7", "Files only", {"01-fix.sql": "UPDATE x SET y = 1;\n"})
+f.job("merge", j)
+check("a files job gets no patches", not list(f.dir(j).rglob("*.patch")) and "reference_patch" not in f.state(j), f.state(j))
 
 check.finish()

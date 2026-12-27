@@ -1,8 +1,9 @@
 # Design
 
 How the factory works, and why it's built this way. The source is small
-enough to read in one sitting: one skill, eight agents, three scripts, four
-small modules (tracker, code host, workspace, deliverables) and a config file.
+enough to read in one sitting: one skill, eight agents, three scripts, five
+small modules (tracker, code host, workspace, deliverables, patches) and a
+config file.
 
 ## The idea
 
@@ -23,6 +24,7 @@ skim a job on the dashboard and read the detail only where it matters.
 | Code host | `factory/lib/codehost.py` | The only code that knows where the repo is hosted: GitHub PRs, or plain git with a hand-off to the team. |
 | Workspace | `factory/lib/workspace.py` | Which repos the factory builds: the one it lives in, or several clones in the folder it lives in. |
 | Deliverables | `factory/lib/deliverables.py` | Files a job hands over instead of, or as well as, code: SQL scripts and data the team runs by hand. |
+| Patches | `factory/lib/patches.py` | The diffs kept in a job's folder: what each round was judged on, and what landed. |
 | Orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
 | Agents | `.claude/agents/*.md` | One file per role. Each reads files, writes exactly one file, and replies with one line. |
 | State | `factory/jobs/<job-id>/` | `job.json`, its history in `events.jsonl`, plus every agent's file. Gitignored, local to the machine running the factory. |
@@ -494,11 +496,35 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   the folder that holds `factory/`, with `factory_dirty` `true` when any of the
   three files isn't as that commit has it. A workspace folder that isn't a git
   repo has `null` for both.
+- `reference_patch`: the commits `reference.patch` (below) is between, as
+  `<old>..<new>`, or `unavailable`, with why in `reference_patch_reason`.
 
-A job for a reopened ticket records its own values. These fields decide
-nothing: one that can't be read is `null`, with a warning, and the move goes
-on. Jobs from before a field existed don't have it, so a reader takes a
-missing one, like `null`, as unknown.
+It also keeps the diffs themselves, since the branch they're on is deleted:
+
+- `round-<N>/diff.patch`: what the round's reviewers and the approver judged,
+  from the merge-base with `origin/<base>` to the `COMMIT` in `checks.md`. The
+  gate writes it beside `checks.md`, on PASS and FAIL, and `gate --merge` writes
+  `merge-diff.patch` beside `merge-checks.md`. The gate's output and
+  `checks.md` don't mention it.
+- `reference.patch`: what was accepted. At `handoff` it's the branch as handed
+  over. At `merged` it's replaced by what landed on the base branch: the merge
+  commit against its first parent, a rebase merge's commits, matched by their
+  changes, or for a fast-forward everything since the base it was handed over
+  on (`unavailable` when the base was merged into the branch after that, since
+  git can't tell the two apart). Commits a person added to the branch before
+  merging it count, but after a rebase merge or a fast-forward git shows them
+  only while the branch is still on `origin`. When git can't tell what landed,
+  as after a squash merge, there's no file and `reference_patch` says so.
+
+A patch over 5 MB isn't cut short: its file holds `git diff --stat` instead,
+after a first line that starts `PATCH TOO LARGE` and gives the size. A job that
+delivers only files has no patches; `round-<N>/deliverables/` is its record.
+
+A job for a reopened ticket records its own values. None of this decides
+anything: a field that can't be read is `null` (`reference_patch` is
+`unavailable`), a patch that can't be written is left out, each with a
+warning, and the move goes on. Jobs from before a field existed don't have it,
+so a reader takes a missing one, like `null`, as unknown.
 
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works

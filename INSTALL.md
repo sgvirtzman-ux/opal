@@ -139,6 +139,7 @@ factory/lib/codehost.py
 factory/lib/workspace.py
 factory/lib/shell.py
 factory/lib/deliverables.py
+factory/lib/patches.py
 factory/dashboard.html
 factory/floor.html
 factory/floor/tables.js

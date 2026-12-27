@@ -96,9 +96,11 @@ through the scripts. `factory/jobs/` is runtime state.
 <root>/factory/jobs/<job-id>/build.md
 <root>/factory/jobs/<job-id>/deliverables/              files for the team to run (files and both jobs)
 <root>/factory/jobs/<job-id>/round-<N>/checks.md        the gate's verdict for round N
+<root>/factory/jobs/<job-id>/round-<N>/diff.patch       the diff round N's gate checked (merge-diff.patch: the merge gate's)
 <root>/factory/jobs/<job-id>/round-<N>/review-<r>.md    one per routed reviewer
 <root>/factory/jobs/<job-id>/round-<N>/deliverables/    the files as round N's gate passed them
 <root>/factory/jobs/<job-id>/decision.md                APPROVE or ESCALATE
+<root>/factory/jobs/<job-id>/reference.patch            the diff that was handed off or merged
 <root>/factory/jobs/<job-id>/feedback-<k>.md            the user's feedback on an escalated job or a held spec
 <root>/.worktrees/<job-id>/                    the job's worktree, on the job's branch
 <root>/.worktrees/<repo>/<job-id>/             the same, in a workspace

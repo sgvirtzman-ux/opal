@@ -193,6 +193,7 @@ CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
 sys.path.insert(0, str(FACTORY / "lib"))
 import codehost as codehosts  # noqa: E402
 import deliverables  # noqa: E402
+import patches  # noqa: E402
 import shell  # noqa: E402
 import tracker as trackers  # noqa: E402
 import workspace  # noqa: E402
@@ -1359,6 +1360,54 @@ def record_base(job):
                                f"refs/remotes/origin/{base(job)}")
 
 
+def branch_head(job):
+    """The head of the job's branch on origin, with what a person added since the factory pushed it. The factory's
+    own pushed head when the branch is gone or no longer holds it."""
+    repo, head, ref = repo_of(job), job["pushed_head"], f"refs/remotes/origin/{job['branch']}"
+    steps = (["git", "fetch", "origin", job["branch"]], ["git", "merge-base", "--is-ancestor", head, ref])
+    if any(run(cmd, cwd=repo.path, check=False).returncode != 0 for cmd in steps):
+        return head
+    return patches.git(repo.path, "rev-parse", ref).stdout.strip()
+
+
+def record_reference(job, stage):
+    """Keep the job's accepted change as reference.patch: at handoff the branch as it's handed over, and at merged
+    what landed on the base. `reference_patch` in job.json names the two commits it's between, or is
+    `unavailable`, with the reason in `reference_patch_reason`."""
+    repo, head, handed = repo_of(job), job.get("pushed_head"), job.get("reference_patch") or ""
+    job.pop("reference_patch_reason", None)
+    dest = job_dir(job["id"]) / "reference.patch"
+    try:
+        if not head:
+            raise patches.NotFound("the factory has no pushed commit on record for this job")
+        if stage == "handoff":
+            old, new = patches.merge_base(repo.path, repo.base, head), head
+        else:
+            forwarded = None
+            for tip in dict.fromkeys((branch_head(job), head)):  # the branch may have moved on since the merge
+                try:
+                    old, new = patches.landed(repo.path, repo.base, tip)
+                    break
+                except patches.NotFound as e:
+                    why = e
+                    if isinstance(e, patches.FastForward):
+                        forwarded = forwarded or tip
+            else:  # a fast-forward landed on the base the job was handed over on, unless the base was merged in since
+                if not (forwarded and handed.endswith(f"..{head}")) or patches.git(
+                        repo.path, "log", "--merges", "--format=%H", f"{head}..{forwarded}").stdout:
+                    raise why
+                old, new = handed.split("..")[0], forwarded
+        dest.unlink(missing_ok=True)
+        patches.write(repo.path, old, new, dest)
+        job["reference_patch"] = f"{old}..{new}"
+    except (patches.PatchError, OSError) as e:
+        job["reference_patch"], job["reference_patch_reason"] = "unavailable", " ".join(str(e).split())
+        if not isinstance(e, patches.NotFound):
+            eval_warning(job, e)
+        with contextlib.suppress(OSError):
+            dest.unlink(missing_ok=True)  # the handoff's: what landed may differ
+
+
 # ---- Transitions -----------------------------------------------------------
 
 
@@ -1875,6 +1924,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         # The merge stands either way; a tracker hiccup is only a warning.
         tracker_step(job, "the issue wasn't updated after the merge", lambda j: tracker().on_merged(j, how))
         queue_waiting_splits(job, "merged")
+        record_reference(job, stage)  # while the branch is still on origin
         # GitHub may already have deleted the branch on merge.
         run(["git", "push", "origin", "--delete", job["branch"]], cwd=repo_of(job).path, check=False)
 
@@ -2111,6 +2161,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         tracker().add_label(track(job), LABELS["files_ready"])
         if deliverables.has_code(job):
             tracker().add_label(track(job), LABELS["handoff"])
+            record_reference(job, stage)
         else:
             tracker_step(job, f"{track_ref(job)} wasn't moved on", tracker().on_files_handoff)
         queue_waiting_splits(job, "handoff")
@@ -2140,6 +2191,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         ]
         tracker().comment(track(job), "\n".join(lines))
         tracker().add_label(track(job), LABELS["handoff"])
+        record_reference(job, stage)
         queue_waiting_splits(job, "handoff")
 
     elif old in {"needs-human", "handoff"}:  # → build, with feedback
@@ -2905,6 +2957,9 @@ def cmd_merge(job):
     if gate.returncode == 2:  # it couldn't run (a lock error, a setup error), so it judged nothing
         raise Refused(f"{job['id']} stays in merging: the merge gate couldn't run, so nothing was pushed or merged. "
                       f"Fix this, then run factory/bin/job merge {job['id']} again:\n{gate.stderr.strip()}")
+    for line in gate.stderr.splitlines():
+        if line.startswith("gate: warning: "):
+            print(line, file=sys.stderr)
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {b}. "
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}", "merge-failed")
