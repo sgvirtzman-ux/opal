@@ -82,11 +82,19 @@ that clone and request the missing permission. Keep the sandbox enabled.
 
 Commit the ten generated `.codex/agents/*.toml` files alongside their sources
 in single-repo installs. Never set model or effort in those profiles. Check
-the session offers the mapped models and efforts. If a model is unavailable,
-stop and correct the map with the operator. Verify project trust in the
-installation root, restart Codex there and review the builder hook via
-`/hooks` after every hook change. Confirm the skill and roles appear before
-running `$factory run <issue>` in chat. A failed preflight needs a fix before
+the session offers the model and effort pairs printed by preflight. If a
+model is unavailable, stop and correct the map with the operator. Verify
+project trust in the installation root, restart Codex there and review the
+builder hook via `/hooks` after every hook change. Confirm the skill and
+roles appear in the session.
+
+- **CLI.** Start interactive `codex` in the installation root. At the Codex
+  prompt type `$factory run` or `$factory run <issue>`.
+- **Desktop.** Open the installation root as the project. In a new chat
+  insert the `factory` skill using the `$` picker, then add `run` or
+  `run <issue>` after the skill mention and send.
+
+A failed preflight needs a fix before
 running jobs. A thread-cap warning calls for bounded batches. See
 [validation coverage](factory/docs/parity.md) for the scope of the Windows
 CLI 0.174.0 checks and Ubuntu/WSL Python 3.10.6 fixtures.

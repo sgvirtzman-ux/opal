@@ -12,24 +12,24 @@ def check(root, config, threads):
     if sys.version_info < (3, 10):
         raise ValueError("Python 3.10+ required")
     roles.generate(root, check=True)
-    for tier in ("fable", "opus", "sonnet"):
-        runtimes.codex(config, tier)
     available = roles.installed(root)
+    selections = {tier: runtimes.codex(config, tier) for tier in ("fable", "opus", "sonnet")}
+    for role in runtimes.PIPELINE.values():
+        fields, _ = roles.source(root, role)
+        tier = fields.get("model")
+        selections[f"{role} ({tier})"] = runtimes.codex(config, tier)
+    if "review_routing" not in config:
+        raise ValueError("config.json has no review_routing section")
     for section in ("review_routing", "surface_reviewers"):
-        if not isinstance(config.get(section), dict):
-            raise ValueError(f"config.json {section} must be an object")
-        for entries in config[section].values():
-            if not isinstance(entries, dict):
-                raise ValueError(f"invalid reviewer table in config.json {section}")
-            for reviewer, value in entries.items():
+        for name, entries in runtimes.review_table(config, section, "codex").items():
+            for reviewer, (tier, effort) in entries.items():
+                key = f"{section}.{name}.{reviewer}"
                 if "reviewer-" + reviewer not in available:
-                    raise ValueError(f"{section}: unknown Codex reviewer {reviewer}")
-                if isinstance(value, str):
-                    runtimes.codex(config, value)
-                elif isinstance(value, dict) and isinstance(value.get("model"), str):
-                    runtimes.codex(config, value["model"], value.get("effort"))
-                else:
-                    raise ValueError(f"{section}: invalid reviewer entry for {reviewer}")
+                    raise ValueError(f"{key}: unknown Codex reviewer {reviewer}")
+                try:
+                    selections[key] = runtimes.codex(config, tier, effort)
+                except ValueError as error:
+                    raise ValueError(f"{key}: {error}") from error
     for tool in ("git", "gh"):
         if not shutil.which(tool):
             raise ValueError(f"{tool} missing from PATH")
@@ -38,12 +38,15 @@ def check(root, config, threads):
                                           not shell.describe(bash).startswith(("MINGW", "MSYS"))):
         raise ValueError(f"expected Git Bash, not WSL: check config.json bash ({bash})")
     print(f"Python {sys.version.split()[0]}, git, gh, {bash}, {len(available)} Codex roles OK")
+    cap = slots.capacity(root, threads)
+    print("Configured Codex model and effort pairs (confirm availability in your session):")
+    for name, setting in selections.items():
+        print(f"  {name}: {setting['model']} ({setting['effort']})")
     if not shutil.which("agent-browser"):
         print("warning: agent-browser missing; visible changes need browser evidence", file=sys.stderr)
     hooks = root / ".codex" / "hooks.json"
     status = "verify builder hook trust in /hooks" if hooks.is_file() else "missing .codex/hooks.json"
     print(f"warning: {status}; always run gate --try and the authoritative gate", file=sys.stderr)
-    cap = slots.capacity(root, threads)
     wanted = config["concurrency"]
     if cap is None:
         print(f"warning: concurrency {wanted}, effective thread cap unknown; confirm with --threads N", file=sys.stderr)

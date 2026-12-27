@@ -1,4 +1,5 @@
 """Runtime selection and binding. Keep the original route separate from the models it selected."""
+import json
 from copy import deepcopy
 
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -36,6 +37,40 @@ def codex(config, tier, effort=None):
     if entry.get("effort") not in CODEX_EFFORTS or (effort is not None and effort not in CODEX_EFFORTS):
         raise ValueError(f"invalid Codex effort for {tier!r}; choose from {', '.join(CODEX_EFFORTS)}")
     return {"model": entry["model"].strip(), "effort": effort or entry["effort"]}
+
+
+def reviewer_entry(section, key, value, efforts):
+    """One review_routing or surface_reviewers entry as (model, effort or None); raises ValueError on a bad one."""
+    if isinstance(value, str) and value.strip():
+        return value, None
+    if not isinstance(value, dict):
+        raise ValueError(f"config.json {section}: {key} must be a model name or an object with model and effort, "
+            f"not {json.dumps(value)}")
+    for k in value:
+        if k not in ("model", "effort"):
+            raise ValueError(f"config.json {section}: {key} has unknown key {json.dumps(k)}; only model and effort are allowed")
+    if "model" not in value:
+        raise ValueError(f"config.json {section}: {key} has no model")
+    if not isinstance(value["model"], str) or not value["model"].strip():
+        raise ValueError(f"config.json {section}: {key} model must be a model name, not {json.dumps(value['model'])}")
+    if "effort" in value and (not isinstance(value["effort"], str) or value["effort"] not in efforts):
+        raise ValueError(f"config.json {section}: {key} effort must be one of {', '.join(efforts)}, "
+            f"not {json.dumps(value['effort'])}")
+    return value["model"], value.get("effort")
+
+
+def review_table(config, section, runtime):
+    """config.json review_routing or surface_reviewers, every entry checked: {name: {reviewer: (model, effort)}}."""
+    efforts = CODEX_EFFORTS if runtime == "codex" else CLAUDE_EFFORTS
+    entries_by_name = config.get(section, {})
+    if not isinstance(entries_by_name, dict):
+        raise ValueError(f"config.json {section} must be an object")
+    parsed = {}
+    for name, entries in entries_by_name.items():
+        if not isinstance(entries, dict):
+            raise ValueError(f"config.json {section}: {name} must be an object, not {json.dumps(entries)}")
+        parsed[name] = {r: reviewer_entry(section, f"{name}.{r}", v, efforts) for r, v in entries.items()}
+    return parsed
 
 
 def bind(config, route, runtime):

@@ -49,40 +49,8 @@ def die(msg):
     sys.exit(1)
 
 
-def reviewer_entry(section, key, value):
-    """One review_routing or surface_reviewers entry as (model, effort or None); dies on a bad one."""
-    if isinstance(value, str) and value.strip():
-        return value, None
-    if not isinstance(value, dict):
-        die(f"config.json {section}: {key} must be a model name or an object with model and effort, "
-            f"not {json.dumps(value)}")
-    for k in value:
-        if k not in ("model", "effort"):
-            die(f"config.json {section}: {key} has unknown key {json.dumps(k)}; only model and effort are allowed")
-    if "model" not in value:
-        die(f"config.json {section}: {key} has no model")
-    if not isinstance(value["model"], str) or not value["model"].strip():
-        die(f"config.json {section}: {key} model must be a model name, not {json.dumps(value['model'])}")
-    if "effort" in value and (not isinstance(value["effort"], str) or value["effort"] not in EFFORTS):
-        die(f"config.json {section}: {key} effort must be one of {', '.join(EFFORTS)}, "
-            f"not {json.dumps(value['effort'])}")
-    return value["model"], value.get("effort")
-
-
-def table(section):
-    """config.json review_routing or surface_reviewers, every entry checked: {name: {reviewer: (model, effort)}}."""
-    parsed = {}
-    for name, entries in CONFIG.get(section, {}).items():
-        if not isinstance(entries, dict):
-            die(f"config.json {section}: {name} must be an object, not {json.dumps(entries)}")
-        parsed[name] = {r: reviewer_entry(section, f"{name}.{r}", v) for r, v in entries.items()}
-    return parsed
-
-
 def main(argv):
-    global EFFORTS
     runtime, argv = runtimes.parse(argv)
-    EFFORTS = runtimes.CODEX_EFFORTS if runtime == "codex" else runtimes.CLAUDE_EFFORTS
     if len(argv) != 1:
         die("usage: route <job-id>")
     job_id = argv[0]
@@ -95,7 +63,8 @@ def main(argv):
     intake = job["intake"] or die(f"{job_id} has no intake.md")
     if "review_routing" not in CONFIG:
         die("config.json has no review_routing section")
-    routing, surface_reviewers = table("review_routing"), table("surface_reviewers")
+    routing = runtimes.review_table(CONFIG, "review_routing", runtime)
+    surface_reviewers = runtimes.review_table(CONFIG, "surface_reviewers", runtime)
     risk = routing.get(intake["risk"]) or die(
         f"risk {intake['risk']!r} isn't in config.json review_routing ({', '.join(routing)})")
     routed = dict(risk)

@@ -116,6 +116,24 @@ Use that same `--session` for `set viewport <width> <height>`, `wait --text
 dashboard process you started. For a model-run UI job, require separate
 builder, UX and UI evidence on the changed page in their own artifacts.
 
+## Fresh Codex-only installation smoke checks · #125
+
+- **Windows PowerShell.** Codex CLI 0.174.0 and Python 3.14.2 ran in a new
+  local Git checkout with a space in its path. The checkout contained the
+  factory skill, the shared role sources, the generated profiles and Codex
+  hooks. It had no Claude orchestration skill. `python factory/lib/roles.py
+  --check` passed and `python factory/bin/job preflight --threads 3 --runtime
+  codex` found all ten profiles and Git Bash. Preflight listed GPT-6.2 Sol
+  at medium effort for every route in this fixture.
+- **Linux under WSL.** Codex CLI 0.174.0 and Python 3.10.6 ran in an
+  independent temporary Git checkout. `python3 factory/lib/roles.py --check`
+  passed there too.
+- On both systems, the installed CLI's App Server `skills/list` call
+  returned the enabled `factory` skill from the temporary checkout's
+  `.agents/skills/factory/SKILL.md`. These checks covered files, preflight
+  on Windows, and skill discovery on both systems. End-to-end runs of the
+  finished skill and unattended queue execution are still pending.
+
 ## Remaining operator checks
 
 Use disposable, equivalent issues on two independent copies of the same

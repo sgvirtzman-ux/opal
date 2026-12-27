@@ -3654,8 +3654,6 @@ def main(argv):
         if cmd == "preflight" and (not args or (len(args) == 2 and args[0] == "--threads")):
             require(RUNTIME == "codex", "use preflight --runtime codex")
             preflight.check(ROOT, CONFIG, args[1] if args else None)
-            for role in AGENT_MODELS:
-                agent_setting(role)
             return
         if cmd in LEASE_GUARDED or cmd in {"resume", "agents"}:
             require_lease_not_elsewhere()

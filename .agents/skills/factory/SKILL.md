@@ -25,15 +25,19 @@ refusals, preserve its artifacts, and keep independent jobs moving.
 ## Start, wait, recover
 
 - `$factory` and `$factory run` drain the queue. A single issue argument
-  selects only that issue, never other startable rows. Take `job lease take`
-  first (--no-watch for a single issue, --watch for explicit watch mode).
-  Refusal ends the run. Confirm ownership after interruption. Never take over
-  a live run or release another session's lease.
-- Get the effective subagent cap from the session (exclude the parent).
+  selects only that issue, never other startable rows.
+- Before taking the lease, check that this session can start the installed
+  custom roles, pass an explicit model and effort, and wait for completions.
+  If any capability is missing, report it and stop before touching the queue.
+  Get the effective subagent cap from the session (exclude the parent).
   Run `job preflight --threads N` and confirm the reported concurrency,
   models and efforts against the active spawn catalogue. If cap unknown,
   use preflight's configured value or request it. Report any mismatch.
-  Verify /hooks trust, then run `job check-tracker`. Run
+  Verify hook trust where the client exposes it.
+- Take `job lease take` before touching the queue (--no-watch for a single
+  issue, --watch for explicit watch mode). Refusal ends the run. Confirm
+  ownership after interruption. Never take over a live run or release
+  another session's lease. Run `job check-tracker`. Run
   `python factory/bin/update-check` once. Report unavailable/blocked updates.
   Only update with operator permission following INSTALL.md, then restart.
   Start the dashboard per INSTALL.md on loopback, recording your PID.
@@ -52,11 +56,15 @@ refusals, preserve its artifacts, and keep independent jobs moving.
   builder for the next round, otherwise spawn fresh from the job folder.
   Close completed threads when supported. On auto-release clients remove
   finished threads from the live set. Never double-spawn on timeout.
-- Explicitly wait using wait_agent and inspect completion status and files.
+- Explicitly wait with the client's subagent wait tool and inspect completion
+  status and files. Use `wait_agent` where the client provides it.
   Keep looping in this turn, servicing operator steering as it arrives.
   Run `job sync <id>` after completions. Before advancing, **all** dispatched
   agents for that stage must have finished, including every advisory lens.
   Run `job queue --startable` after each transition and during long waits.
+  Before planning the next wave, advance stages whose required evidence is
+  complete and whose agents have finished. Run gate and merge when the
+  persisted stage calls for them even when `job plan` prints no roles.
   Ignore already-active pairs. Stop agents for externally completed jobs.
   A withdrawn ticket parks at the next boundary. Honor the actual stage
   printed by commands, including parked and needs-human.
@@ -78,8 +86,10 @@ it first, verbatim, including Job folder. Append the round and relevant
 artifact paths. Instruct every child to first run
 `python factory/bin/job identify <id> <role> --runtime codex` at the
 installation root (python3 on POSIX), respect the live data rules above,
-and write only its contracted artifacts. Use spawn_agent with agent_type
-equal to role, fork_turns=none, model and reasoning_effort explicitly from
+and write only its contracted artifacts. Use the client's fresh-context
+spawn tool, with the installed profile named by the role. Where the client
+provides `spawn_agent`, set `agent_type` to the role and `fork_turns=none`.
+Pass the model and reasoning effort explicitly from
 `job model <role>` and `job effort <role>` or for reviewer-X from job.json
 agents.reviewers.X and agents.effort.X. On rejection report the exact
 model/effort and which tier needs configuring. Never substitute a model.

@@ -47,6 +47,14 @@ agent.unlink()
 fails("missing agent", "missing")
 agent.write_text("stale", encoding="utf-8")
 fails("stale agent", "stale")
+roles.generate(root)
+for entry, reason in [
+    ({"model": "sonnet", "effrot": "medium"}, 'unknown key "effrot"'),
+    ({"model": "sonnet", "effort": None}, "effort must be one of"),
+    ("missing-tier", "unmapped tier 'missing-tier'"),
+]:
+    with patch.dict(config, surface_reviewers={"ui": {"ui": entry}}):
+        fails(f"preflight refuses reviewer entry {entry!r}", reason)
 
 jobs = [dict(id=str(i), stage="review", agents={"reviewers": dict.fromkeys("abcdef"), "advisory": ["f"]},
              reviews={}) for i in range(3)]
@@ -77,6 +85,9 @@ f = Factory("resume", lambda cfg: None, {"PATH": f"{FAKE_BIN}:{os.environ['PATH'
 codex = ["--runtime", "codex"]
 r = f.job("preflight", "--threads", "2", *codex)
 check("concurrency mismatch reported", "only 2 of 3" in r.stderr)
+check("preflight lists concrete pipeline and reviewer models and efforts",
+      "builder (opus): gpt-6.2-astra (high)" in r.stdout
+      and "review_routing.low.code: gpt-6.2-sol (medium)" in r.stdout)
 check("invalid runtime", f.job("model", "builder", "--runtime", "other", ok=False).returncode)
 cfg = f.repo / "factory/config.json"
 tiers = f.cfg["runtimes"]["codex"]["tiers"]
