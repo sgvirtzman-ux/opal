@@ -64,6 +64,7 @@ def scenario(files, label):
     job_json = json.loads((jd / "job.json").read_text())
     for k in ("started", "ended", "intake_sha"):  # intake_sha: each run commits its own copy of the repo
         job_json.pop(k, None)
+    job_json.get("outcome", {}).pop("t", None)
     job_json = json.loads(json.dumps(job_json).replace(work.as_posix(), "<work>").replace(str(work), "<work>"))
     return [json.loads(l) for l in log.read_text().splitlines()], out, issue_md, job_json, json.loads(state.read_text())
 

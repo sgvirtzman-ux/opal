@@ -819,6 +819,12 @@ and `delivered` need no lease.
   issue stays open. It comes back as a new job, linked to this one, once it's
   reopened (see **Reopened tickets**) and labeled `factory` again; to retry it
   without a reopen, delete `factory/jobs/<id>` and add the label again.
+- **How a finished job turned out** ("012 was wrong, we had to redo it"): the
+  factory labels each finished job itself, and `factory/bin/job outcome <n>`
+  prints the label. When the user says it's wrong, or a `job: warning:` says a
+  job's outcome can't be told, set it with their label and, on stdin, their
+  words: `factory/bin/job label <n> <label>`. A label it doesn't know is refused
+  with the list; pick none for them.
 - **An answer to a `needs-info` question**: post their words on the issue,
   verbatim on stdin, then `factory/bin/job advance <id> intake` and go to
   **intake**:

@@ -105,6 +105,13 @@ Usage:
                                  (spec.md is kept as spec-<m>.md)
   job feedback <job> --from-issue
                                  the same, with the ticket's comments since the factory's last one
+  job outcome <job>              how the job turned out, from what people did with it: prints one label and saves
+                                 it as `outcome` in job.json, which every finished job gets by itself too.
+                                 clean-merge, merged-after-feedback, escalated-merged-as-is, escalated-changed,
+                                 rejected-by-intake, rejected-by-human, delivered, reopened, or pending while it
+                                 isn't finished. Fails when that can't be told
+  job label <job> <label>        set the outcome by hand, with an optional note (stdin); no later `job outcome`
+                                 replaces it
   job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
                                  with your reason (stdin)
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
@@ -527,7 +534,7 @@ def require_lease_not_elsewhere():
 # None of it goes into job.json. The job's lock, taken in load(), keeps
 # appends from overlapping.
 
-EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage")
+EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage", "outcome")
 _on_disk = {}  # job id → the job as job.json holds it, as this process last read or wrote it
 _queued = {}  # job id → spawn, gate and verdict lines, for the next save
 _notes = {}  # job id → extra fields for the next save's stage line
@@ -583,6 +590,9 @@ def log_events(job):
             lines.append(line("pr", prior, job["cost_usd"], number=job["pr"], url=job["pr_url"]))
         if before is not None and job["stage"] != before["stage"]:
             lines.append(line("stage", job, job["cost_usd"], **{"from": before["stage"], "to": job["stage"]}, **note))
+        outcome = job.get("outcome") or {}
+        if before is not None and outcome and outcome["label"] != (before.get("outcome") or {}).get("label"):
+            lines.append(line("outcome", job, job["cost_usd"], label=outcome["label"], source=outcome["source"]))
         if not lines:
             return
         data = b"".join(json.dumps(x, separators=(",", ":")).encode("utf-8") + b"\n" for x in lines)
@@ -1400,12 +1410,12 @@ def record_base(job):
 
 
 def branch_head(job):
-    """The head of the job's branch on origin, with what a person added since the factory pushed it. The factory's
-    own pushed head when the branch is gone or no longer holds it."""
+    """The head of the job's branch on origin, with what a person added since the factory pushed it, or None when the
+    branch is gone or no longer holds the factory's pushed head."""
     repo, head, ref = repo_of(job), job["pushed_head"], f"refs/remotes/origin/{job['branch']}"
     steps = (["git", "fetch", "origin", job["branch"]], ["git", "merge-base", "--is-ancestor", head, ref])
     if any(run(cmd, cwd=repo.path, check=False).returncode != 0 for cmd in steps):
-        return head
+        return None
     return patches.git(repo.path, "rev-parse", ref).stdout.strip()
 
 
@@ -1423,7 +1433,7 @@ def record_reference(job, stage):
             old, new = patches.merge_base(repo.path, repo.base, head), head
         else:
             forwarded = None
-            for tip in dict.fromkeys((branch_head(job), head)):  # the branch may have moved on since the merge
+            for tip in dict.fromkeys((branch_head(job) or head, head)):  # the branch may have moved on since the merge
                 try:
                     old, new = patches.landed(repo.path, repo.base, tip)
                     break
@@ -1445,6 +1455,84 @@ def record_reference(job, stage):
             eval_warning(job, e)
         with contextlib.suppress(OSError):
             dest.unlink(missing_ok=True)  # the handoff's: what landed may differ
+
+
+def record_merge(job):
+    """Save the head of the job's branch as it merged as `merged_head`: what the factory submitted, or for a merge
+    made by hand the PR's head on GitHub, and in git mode the commit git matched, with what a person added to it.
+    For a job merged out of needs-human, also save whether it got new commits since, as `changed_since_escalation`.
+    Either is null when it can't be told. Needs record_reference() first."""
+    repo, pushed, escalated = repo_of(job), job.get("pushed_head"), job["stage"] == "needs-human"
+    old, _, new = job["reference_patch"].partition("..")
+    merged, whole = pushed, True  # whole: nothing can have been added after merged
+    changed = None
+    try:
+        if not submitted(job) and host(job).kind == "github" and job.get("pr"):
+            status = host(job).merge_status(job)
+            merged = status["head"] if status["state"] == "MERGED" else None  # `job merged` takes any PR
+            for ref in (job["branch"], f"refs/pull/{job['pr']}/head"):  # GitHub keeps the second once the first is gone
+                run(["git", "fetch", "origin", ref], cwd=repo.path, check=False)
+        elif not submitted(job) and pushed:
+            parents = patches.git(repo.path, "log", "-1", "--format=%P", new).stdout.split() if new else []
+            if len(parents) > 1 and parents[0] == old:
+                merged = parents[1]
+            else:
+                merged = branch_head(job)
+                # The branch may be gone, or have moved on since the merge: then only the pushed head is known to be in.
+                late = merged and not host(job).is_merged({**job, "pushed_head": merged}) and host(job).is_merged(job)
+                if late or not merged:
+                    merged, whole = pushed if late or new else None, False
+        if escalated and whole and merged and job.get("escalated_head"):
+            changed = patches.added(repo.path, repo.base, old if new else None, job["escalated_head"], merged)
+    except (patches.PatchError, codehosts.HostError, OSError) as e:
+        merged = None
+        eval_warning(job, e)
+    job["merged_head"] = merged
+    if escalated:
+        job["changed_since_escalation"] = changed
+
+
+OUTCOMES = ("clean-merge", "merged-after-feedback", "escalated-merged-as-is", "escalated-changed", "rejected-by-intake",
+            "rejected-by-human", "delivered", "reopened", "pending")
+
+
+def derived_outcome(job):
+    """How the job turned out, judged by what people did with it: one of OUTCOMES, or None when a job was merged after
+    it escalated and nothing says whether it was changed first."""
+    d, stage = job_dir(job["id"]), job["stage"]
+    if stage == "rejected":
+        return "rejected-by-human" if (d / "rejection.md").exists() else "rejected-by-intake"
+    if stage not in {"merged", "delivered"}:
+        return "pending"
+    if job.get("reopened_by"):
+        return "reopened"
+    if stage == "delivered":
+        return "delivered"
+    # `job feedback` says on the file's third line when it came.
+    feedback = ["".join(p.read_text(encoding="utf-8").splitlines()[2:3]) for p in d.glob("feedback-*.md")]
+    if any(line.endswith(" after the job escalated.") for line in feedback):
+        return "escalated-changed"
+    if "escalated_head" in job or first_line(d / "decision.md") == "ESCALATE":
+        changed = job.get("changed_since_escalation")
+        return None if changed is None else "escalated-changed" if changed else "escalated-merged-as-is"
+    return "merged-after-feedback" if feedback else "clean-merge"
+
+
+NO_OUTCOME = "can't tell whether it was changed between its escalation and its merge; set its outcome with `job label`"
+
+
+def set_outcome(job):
+    """Derive the job's outcome into job.json `outcome`, and return its label, or None when it can't be told. One the
+    operator set stays."""
+    had = job.get("outcome") or {}
+    if had.get("source") == "operator":
+        return had["label"]
+    label = derived_outcome(job)
+    if label is None:
+        job.pop("outcome", None)
+    elif label != had.get("label"):
+        job["outcome"] = {"label": label, "source": "derived", "t": now()}
+    return label
 
 
 def keep_transcripts(job):
@@ -1993,6 +2081,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         tracker_step(job, "the issue wasn't updated after the merge", lambda j: tracker().on_merged(j, how))
         queue_waiting_splits(job, "merged")
         record_reference(job, stage)  # while the branch is still on origin
+        record_merge(job)
         # GitHub may already have deleted the branch on merge.
         run(["git", "push", "origin", "--delete", job["branch"]], cwd=repo_of(job).path, check=False)
 
@@ -2354,6 +2443,7 @@ def finish(job, stage):
                 body += f"\n\nThe work so far is on branch `{job['branch']}`."
             tracker().comment(track(job), body)
         tracker().add_label(track(job), LABELS["needs_human"])
+        job["escalated_head"] = gated_commit(job)
 
     job["stage"] = stage
     if stage != "parked":
@@ -2362,6 +2452,12 @@ def finish(job, stage):
         remove_worktree(job)
     if stage in TERMINAL | WAITING:
         keep_transcripts(job)
+    if stage in TERMINAL:
+        try:
+            if set_outcome(job) is None:
+                eval_warning(job, NO_OUTCOME)
+        except (OSError, ValueError) as e:
+            eval_warning(job, f"outcome not set: {e}")
 
     job["ended"] = now() if stage in TERMINAL | WAITING else None
     return job
@@ -2558,6 +2654,13 @@ def cmd_create(arg):
         # create; take it away so the create can simply be run again.
         shutil.rmtree(job_dir(job_id), ignore_errors=True)
         raise
+    if last:
+        try:
+            last.setdefault("reopened_by", []).append(job_id)
+            set_outcome(last)
+            save(last)
+        except (OSError, ValueError) as e:  # the new job is made either way
+            eval_warning(last, f"reopened_by not saved: {e}")
     print(job_id)
 
 
@@ -3127,8 +3230,14 @@ def cmd_feedback(job, text, from_issue=False):
             else "after the branch was handed off")
     title = f"# Feedback {k} (from the ticket)" if from_issue else f"# Feedback {k}"
     who = f"Pulled from {track_ref(job)} by" if from_issue else "From"
-    (d / f"feedback-{k}.md").write_text(f"{title}\n\n{who} @{operator()['name']} {when}.\n\n{text.strip()}\n", encoding="utf-8")
-    save(advance(sync(job), "spec" if held else "build"))
+    feedback = d / f"feedback-{k}.md"
+    feedback.write_text(f"{title}\n\n{who} @{operator()['name']} {when}.\n\n{text.strip()}\n", encoding="utf-8")
+    try:
+        advance(sync(job), "spec" if held else "build")
+    except BaseException:
+        feedback.unlink()  # no round came of it, and the job's outcome goes by these files
+        raise
+    save(job)
     print(f"{job['id']}: feedback-{k}.md, " + ("back to the spec writer" if held else f"round {job['round']}"))
     if left_out:
         print(f"job: warning: {job['id']}: left out comments from {', '.join(sorted(set(left_out)))}: not the issue's "
@@ -3152,6 +3261,28 @@ def cmd_spec_approval(job):
               f"at {approval['at']}; its Decisions needed are settled.")
     else:
         print(f"Spec approval: stale. spec.md changed after @{approval['by']} approved it at {approval['at']}.")
+
+
+def cmd_outcome(job):
+    if "reopened_by" not in job:  # a job reopened before that was recorded: the new job has the link
+        later = [j["id"] for j in peek_jobs() if j.get("reopen_of") == job["id"]]
+        if later:
+            job["reopened_by"] = later
+    label = set_outcome(job)
+    save(job)
+    if label is None:
+        die(f"{job['id']}: {NO_OUTCOME}")
+    print(label)
+
+
+def cmd_label(job, label, note):
+    if label not in OUTCOMES:
+        die(f"{label!r} isn't an outcome; use one of: {', '.join(OUTCOMES)}")
+    job["outcome"] = {"label": label, "source": "operator", "t": now()}
+    if note.strip():
+        job["outcome"]["note"] = note.strip()
+    save(job)
+    print(f"{job['id']}: {label}")
 
 
 def cmd_reject(job, text):
@@ -3390,6 +3521,10 @@ def main(argv):
             cmd_approve_spec(resolve(args[0]))
         elif cmd == "spec-approval" and len(args) == 1:
             cmd_spec_approval(resolve(args[0]))
+        elif cmd == "outcome" and len(args) == 1:
+            cmd_outcome(resolve(args[0]))
+        elif cmd == "label" and len(args) == 2:
+            cmd_label(resolve(args[0]), args[1], "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:

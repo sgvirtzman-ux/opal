@@ -58,6 +58,28 @@ def write(repo, old, new, dest):
         tmp.unlink(missing_ok=True)
 
 
+def added(repo, base, old, start, head):
+    """Whether a branch got commits of its own from start to head, merges of the base branch left out. old is the
+    base's commit before the branch landed, or None when that isn't known. None when git can't tell, as when the
+    branch was rewritten since start."""
+    def holds(commit, ancestor):
+        return git(repo, "merge-base", "--is-ancestor", ancestor, commit, ok=(0, 1)).returncode == 0
+
+    if start == head:
+        return False
+    if not holds(head, start):
+        return None
+    if not old:
+        git(repo, "fetch", "origin", base)
+    tip, since = f"refs/remotes/origin/{base}", f"{start}..{head}"
+    if old or not holds(tip, head):
+        return bool(git(repo, "log", "--no-merges", "--format=%H", since, f"^{old or tip}").stdout)
+    # The base has the branch's commits as they are, so with a merge among them git can't tell whose the rest are.
+    if git(repo, "log", "--merges", "--format=%H", since).stdout:
+        return None
+    return bool(git(repo, "log", "--format=%H", since).stdout)
+
+
 def landed(repo, base, head):
     """Find where a job's pushed head landed on origin's base branch: (the base's commit before it, the commit that
     brought it in). NotFound when git can't tell, as after a squash merge."""
