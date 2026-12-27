@@ -593,6 +593,20 @@ no label but a warning, since a guess would be worse than a gap. `job label
 <id> <label>` sets one by hand, with a note on stdin, and no derived label
 replaces it. `source` says which it is: `derived` or `operator`.
 
+**The guardrails in the agent files are marked.** An eval loop that tunes the
+agents' prompts and is scored on agreeing with past outcomes could learn to
+weaken a guardrail, by escalating less often, say. So the parts of
+`.claude/agents/*.md` it must not change sit between `<!-- eval:locked id=<id>
+-->` and `<!-- /eval:locked -->` lines: what the agent may write, the rules on
+live databases, the trust boundary on issue text, intake's risk and surface
+definitions, the approver's conditions and must-escalate list, and the formats
+scripts parse. A file's output template is locked whole, because a marker
+inside its code block would be copied into the agent's file. The frontmatter is
+locked without markers. `factory/bin/lockcheck <before> <after>`, or `--ref
+<git-ref>` against the working tree, exits 1 and names the file and block when
+any of that differs. Only the eval loop runs it. The gate doesn't, since people
+still change guardrails through ordinary jobs and review.
+
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works
 (`factory/floor.html`) is for watching it. Both are static pages, served on

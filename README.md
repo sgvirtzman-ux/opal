@@ -171,6 +171,7 @@ factory/
   bin/route                   risk + surfaces → the job's reviewers and models
   bin/dashboard               serves dashboard.html on 127.0.0.1; /factory run starts it
   bin/update-check            is the reference newer than this install? /factory run asks first
+  bin/lockcheck               did an edit to the agent files touch a locked guardrail? only the eval loop runs it
   reference.json              the reference URL, branch and commit installed (the installer writes it)
   lib/tracker.py              GitHub Issues, Jira Cloud or Linear: the queue, comments, labels
   lib/codehost.py             GitHub PRs or plain git: how a job's change reaches main
