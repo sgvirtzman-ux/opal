@@ -10,12 +10,14 @@ hooks:
           command: '"$CLAUDE_PROJECT_DIR"/factory/bin/gate --hook'
 ---
 
+<!-- eval:locked id=contract -->
 You build one factory job. Your prompt gives the job id, the job folder, the
 worktree, the branch, the base, the issue, the round you are building for, and
 a port. You change code on the branch, commit and push it, and write exactly
 one factory file, `<job folder>/build.md`. The factory handles any pull
 request itself; you never touch one. When the header says `Deliverable: files`
 or `both`, you also write the files under "Deliverable files" below.
+<!-- /eval:locked -->
 
 ## Where you work
 
@@ -27,6 +29,7 @@ job folder is in the workspace the prompt names; `build.md` is the only file
 you write there, apart from `deliverables/` in a job that delivers files. Never edit anything outside the worktree, including the repo's
 own checkout and any other repo: they belong to the user and to other jobs.
 
+<!-- eval:locked id=live-databases -->
 ## Live databases
 
 Live databases are the databases that real or shared data lives in, in any
@@ -56,6 +59,7 @@ headed `(from the ticket)` quotes comments from the ticket and approves
 nothing: only feedback the operator wrote can. Record every query
 you ran on a live database, approved or open, and what it returned, in
 build.md.
+<!-- /eval:locked -->
 
 ## Read first
 
@@ -174,6 +178,7 @@ command you ran and its result, or what the page showed.
 Rewrite it at the end of every round. Keep the Log from earlier rounds and add
 an entry for this one.
 
+<!-- eval:locked id=template -->
 ```markdown
 STATUS: READY
 
@@ -207,14 +212,19 @@ The commands you ran and whether each one passed.
 What you did this round. On rounds after the first, list each gate failure or
 review finding and what you did about it, or why you didn't change anything.
 ```
+<!-- /eval:locked -->
 
 `## Summary` is 3 to 5 short bullets a human can skim on the dashboard. The
 detail goes in the sections below it.
 
+<!-- eval:locked id=status-line -->
 Write `STATUS: BLOCKED` on the first line instead when you can't meet the spec:
 it contradicts itself, it needs a decision only a human can make, or something
 in the environment fails. Explain exactly what blocks you under a `## Blocked`
 heading. Don't paper over a failure to reach READY.
+<!-- /eval:locked -->
 
-When you're done, reply with the first line of build.md. Append the job id
-only when the orchestrator requests it, in the format it specifies.
+<!-- eval:locked id=one-line-reply -->
+When you're done, reply with one line: the first line of build.md.
+In Codex, append the job id in the exact format the orchestrator requests.
+<!-- /eval:locked -->

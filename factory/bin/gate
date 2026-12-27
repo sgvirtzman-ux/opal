@@ -13,6 +13,7 @@ Usage:
   gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL,
                            3 on GATE: BUSY (writes nothing), 2 when it couldn't run
   gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
+                           both also keep the diff they checked, as round-N/diff.patch and merge-diff.patch
   gate <job-id> --try      run the same checks and print the verdict; writes nothing;
                            exit 0 on PASS, 1 on FAIL, 3 on GATE: BUSY, 2 when it couldn't run
   gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure,
@@ -103,6 +104,7 @@ TAIL = 80
 
 sys.path.insert(0, str(FACTORY / "lib"))
 import deliverables  # noqa: E402
+import patches  # noqa: E402
 import runtimes  # noqa: E402
 import shell  # noqa: E402
 import workspace  # noqa: E402
@@ -210,6 +212,15 @@ def file_problems(job, repo):
     return out
 
 
+def keep_diff(worktree, repo, commit, dest):
+    """Keep the diff of the commit the gate checked, for replaying the round later. A failure is only a warning."""
+    try:
+        dest.unlink(missing_ok=True)  # an earlier run's: never leave it standing for this commit
+        patches.write(worktree, patches.merge_base(worktree, repo.base, commit), commit, dest)
+    except (patches.PatchError, OSError) as e:
+        print(f"gate: warning: {dest.name} wasn't kept: {' '.join(str(e).split())}", file=sys.stderr)
+
+
 def gate(job_id, mode, runtime):
     job, repo = load_job(job_id, runtime)
     worktree = job["worktree"]
@@ -274,6 +285,8 @@ def gate(job_id, mode, runtime):
     (round_dir / f"{name}.md").write_text(
         f"{head}\n## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n" + body.lstrip("\n"),
         encoding="utf-8")
+    if with_code:
+        keep_diff(worktree, repo, commit, round_dir / ("merge-diff.patch" if mode == "merge" else "diff.patch"))
     print(f"GATE: {verdict} ({job_id} round {job['round']}, {detail})")
     sys.exit(0 if verdict == "PASS" else 1)
 

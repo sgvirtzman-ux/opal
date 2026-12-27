@@ -1,6 +1,6 @@
 """Codex accounting with isolated local rollouts, job files and no tracker calls."""
 import json
-import os
+import re
 import shutil
 import subprocess
 import sys
@@ -108,6 +108,25 @@ with tempfile.TemporaryDirectory(prefix="codex usage ") as tmp:
     check("a resumed job shows both stages", "intake=claude, intake=codex" in summary, summary)
     retry.unlink()
     check("a disappeared source retains partial tokens", sync()["tokens"] == 11000)
+    project = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+    claude = root / "claude/projects" / project / "session/subagents/agent-test.jsonl"
+    claude.parent.mkdir(parents=True)
+    claude.with_suffix(".meta.json").write_text('{"agentType":"intake"}', encoding="utf-8")
+    messages = [
+        {"type": "user", "message": {"content": header}, "timestamp": "2026-12-03T00:00:00Z"},
+        {"type": "assistant", "message": {"id": "one", "model": "claude-sonnet-5-6",
+                                         "usage": {"output_tokens": 1000}},
+         "timestamp": "2026-12-03T00:00:02Z"},
+    ]
+    claude.write_text("".join(json.dumps(m) + "\n" for m in messages), encoding="utf-8")
+    s = sync()
+    check("mixed-runtime totals preserve Claude per-agent usage and saved Codex usage",
+          s["tokens"] == 12000 and s["cost_usd"] == 0.01 and s["usage_status"] == "partial"
+          and s["claude_usage"]["usage_by_agent"]["intake"] ==
+              {"spawns": 1, "tokens": 1000, "cost_usd": 0.01, "seconds": 2}
+          and "usage_by_agent" not in s, s)
+    claude.unlink()
+    check("a missing Claude source preserves the measured attribution", sync() == s)
     rates = json.loads((factory / "config.json").read_text(encoding="utf-8"))["prices_usd_per_mtok"]
     check("long context uses the per-request premium", codex_usage.price(
         rates["gpt-6.2-sol"], (300000, 0, 0, 10000)) == 1.35)

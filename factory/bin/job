@@ -110,6 +110,13 @@ Usage (add --runtime codex to every command in Codex, default claude):
                                  (spec.md is kept as spec-<m>.md)
   job feedback <job> --from-issue
                                  the same, with the ticket's comments since the factory's last one
+  job outcome <job>              how the job turned out, from what people did with it: prints one label and saves
+                                 it as `outcome` in job.json, which every finished job gets by itself too.
+                                 clean-merge, merged-after-feedback, escalated-merged-as-is, escalated-changed,
+                                 rejected-by-intake, rejected-by-human, delivered, reverted, reopened, or pending
+                                 while it isn't finished. Fails when that can't be told
+  job label <job> <label>        set the outcome by hand, with an optional note (stdin); no later `job outcome`
+                                 replaces it
   job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
                                  with your reason (stdin)
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
@@ -123,6 +130,9 @@ Usage (add --runtime codex to every command in Codex, default claude):
                                  builder or approver; prints nothing when it sets none
   job effort <agent>             the effort level (low, medium, high, xhigh, max) config.json
                                  agent_models sets for the same four; prints nothing when it sets none
+  job spawned <job> <agent>      record that <agent> (its subagent_type) is about to be spawned for the job: the
+                                 model, effort, prompt file and config it runs with, in job.json `provenance`
+                                 and events.jsonl. Prints nothing
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
   job check-tracker              check the tracker's and the code host's settings, on Jira with
@@ -134,6 +144,7 @@ id means its latest job: a reopened issue has one job per time it was built.
 
 import contextlib
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -143,7 +154,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -196,6 +207,7 @@ sys.path.insert(0, str(FACTORY / "lib"))
 import codehost as codehosts  # noqa: E402
 import codex_usage  # noqa: E402
 import deliverables  # noqa: E402
+import patches  # noqa: E402
 import preflight  # noqa: E402
 import roles  # noqa: E402
 import runtimes  # noqa: E402
@@ -531,15 +543,16 @@ def require_lease_not_elsewhere():
 # ---- Event log: factory/jobs/<job-id>/events.jsonl -------------------------
 #
 # save() appends a line for each thing this save changed: the job's stage and
-# PR from comparing it with the copy last loaded or saved, the gate results and
-# verdicts sync() queued (next_round() clears those before the save), and what
-# neither can tell (the escalation's cause, the feedback file, a move marked by
-# hand) from a note. None of it goes into job.json. The job's lock, taken in
-# load(), keeps appends from overlapping.
+# PR from comparing it with the copy last loaded or saved, the spawn
+# `job spawned` queued, the gate results and verdicts sync() queued
+# (next_round() clears those before the save), and what neither can tell (the
+# escalation's cause, the feedback file, a move marked by hand) from a note.
+# None of it goes into job.json. The job's lock, taken in load(), keeps
+# appends from overlapping.
 
-EVENTS = ("baseline", "created", "gate", "verdict", "pr", "stage")
+EVENTS = ("baseline", "created", "spawn", "gate", "verdict", "pr", "stage", "reverted", "outcome")
 _on_disk = {}  # job id → the job as job.json holds it, as this process last read or wrote it
-_queued = {}  # job id → gate and verdict lines sync() found, for the next save
+_queued = {}  # job id → spawn, gate and verdict lines, for the next save
 _notes = {}  # job id → extra fields for the next save's stage line
 
 
@@ -585,7 +598,7 @@ def log_events(job):
             lines.append(line("baseline", before, before["cost_usd"], gate=before["gate"], reviews=before["reviews"]))
         if before is None:
             lines.append(line("created", job, job["cost_usd"], issue_ref=job["issue_ref"], title=job["title"],
-                              **{k: job[k] for k in ("reopen_of", "split_from") if k in job}))
+                              **{k: job[k] for k in ("reopen_of", "split_from", "intake_sha") if k in job}))
         prior = before or job  # gate, verdict and pr lines carry the stage and round they happened in
         for q in sorted(queued, key=lambda q: EVENTS.index(q["event"])):
             lines.append(line(q["event"], prior, job["cost_usd"], **{k: v for k, v in q.items() if k != "event"}))
@@ -593,6 +606,11 @@ def log_events(job):
             lines.append(line("pr", prior, job["cost_usd"], number=job["pr"], url=job["pr_url"]))
         if before is not None and job["stage"] != before["stage"]:
             lines.append(line("stage", job, job["cost_usd"], **{"from": before["stage"], "to": job["stage"]}, **note))
+        if before is not None and "reverted" in job and "reverted" not in before:
+            lines.append(line("reverted", job, job["cost_usd"], sha=job["reverted"]["sha"]))
+        outcome = job.get("outcome") or {}
+        if before is not None and outcome and outcome["label"] != (before.get("outcome") or {}).get("label"):
+            lines.append(line("outcome", job, job["cost_usd"], label=outcome["label"], source=outcome["source"]))
         if not lines:
             return
         data = b"".join(json.dumps(x, separators=(",", ":")).encode("utf-8") + b"\n" for x in lines)
@@ -1201,8 +1219,52 @@ def valid_usage(msg):
             and (split is None or isinstance(split, dict) and counts(split, "ephemeral_1h_input_tokens")))
 
 
+def names_job(path, f, job):
+    """Whether the transcript, open at its start, belongs to the job: its prompt names the job's folder. What the
+    job's cost counts and what keep_transcripts() keeps both go by this."""
+    for line in f:
+        try:
+            entry = json.loads(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            transcript_warning(path, "skipped, its prompt can't be read (invalid UTF-8)")
+            return False
+        except ValueError:
+            return False
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("type") == "user" and "message" in entry:
+            try:
+                prompt = prompt_text(entry)
+            except TypeError:
+                transcript_warning(path, "skipped, its prompt can't be read (a text block isn't text)")
+                return False
+            return prompt is not None and f"Job folder: {posix(job_dir(job['id']))}/" in prompt
+    return False
+
+
+def agent_of(path):
+    """The factory agent a transcript is of: the subagent_type Claude Code keeps in agent-<id>.meta.json beside it, or
+    `unknown` when there's none to read or it isn't one of the factory's."""
+    try:
+        agent = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))["agentType"]
+        return agent if agent in AGENT_MODELS or agent.startswith("reviewer-") else "unknown"
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return "unknown"
+
+
+def entry_time(entry):
+    """When a transcript entry was written, or None when it doesn't say."""
+    try:
+        t = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
+        return t if t.tzinfo else None
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
 def usage(job):
-    """API-equivalent cost and token total of every subagent whose prompt names this job's folder.
+    """API-equivalent cost and token total of every subagent whose prompt names this job's folder, and the same per
+    agent: {agent: {"spawns", "tokens", "cost_usd", "seconds"}}, a spawn being a transcript, and its seconds the time
+    from its first entry to its last.
 
     Claude Code writes each subagent's messages, with model and token usage, to
     <config>/projects/<project>/<session>/subagents/agent-<id>.jsonl. Every
@@ -1219,32 +1281,15 @@ def usage(job):
     per command. A line that isn't a JSON object, such as a last line still being written,
     is skipped silently. sync() handles anything this raises.
     """
-    needle = f"Job folder: {posix(job_dir(job['id']))}/"
     prices = CONFIG["prices_usd_per_mtok"]
-    total, total_tokens = 0.0, 0
+    total, total_tokens, by_agent = 0.0, 0, {}
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
-        usage_by_message = {}
+        usage_by_message, times = {}, []
         try:
             with path.open("rb") as f:  # decoded line by line, so a bad byte costs only its own line
-                prompt = None
-                for line in f:
-                    try:
-                        entry = json.loads(line.decode("utf-8"))
-                    except UnicodeDecodeError:
-                        transcript_warning(path, "skipped, its prompt can't be read (invalid UTF-8)")
-                        break
-                    except ValueError:
-                        break
-                    if not isinstance(entry, dict):
-                        break
-                    if entry.get("type") == "user" and "message" in entry:
-                        try:
-                            prompt = prompt_text(entry)
-                        except TypeError:
-                            transcript_warning(path, "skipped, its prompt can't be read (a text block isn't text)")
-                        break
-                if prompt is None or needle not in prompt:
+                if not names_job(path, f, job):
                     continue
+                f.seek(0)
                 for line in f:
                     try:
                         entry = json.loads(line.decode("utf-8"))
@@ -1255,6 +1300,9 @@ def usage(job):
                         continue
                     if not isinstance(entry, dict):
                         continue
+                    t = entry_time(entry)
+                    if t:
+                        times = [times[0] if times else t, t]
                     msg = entry.get("message")
                     if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
                         if valid_usage(msg):
@@ -1264,12 +1312,16 @@ def usage(job):
         except OSError as e:
             transcript_warning(path, f"skipped, it can't be read ({e.strerror or type(e).__name__})")
             continue
+        mine = by_agent.setdefault(agent_of(path), {"spawns": 0, "tokens": 0, "cost_usd": 0.0, "seconds": 0})
+        mine["spawns"] += 1
+        mine["seconds"] += round((times[-1] - times[0]).total_seconds()) if times else 0
         for model, u in usage_by_message.values():
             tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
                       + u.get("cache_creation_input_tokens", 0))
             if tokens == 0 and not u.get("cache_read_input_tokens", 0):
                 continue
             total_tokens += tokens
+            mine["tokens"] += tokens
             if model not in prices:
                 # Don't let a missing price block state changes: warn and leave it out.
                 if model not in _unpriced:
@@ -1281,12 +1333,16 @@ def usage(job):
             split = u.get("cache_creation") or {}
             write_1h = split.get("ephemeral_1h_input_tokens", 0)
             write_5m = u.get("cache_creation_input_tokens", 0) - write_1h
-            total += (u.get("input_tokens", 0) * p["input"]
-                      + u.get("output_tokens", 0) * p["output"]
-                      + write_5m * p["cache_write_5m"]
-                      + write_1h * p["cache_write_1h"]
-                      + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
-    return round(total, 2), total_tokens
+            cost = (u.get("input_tokens", 0) * p["input"]
+                    + u.get("output_tokens", 0) * p["output"]
+                    + write_5m * p["cache_write_5m"]
+                    + write_1h * p["cache_write_1h"]
+                    + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
+            total += cost
+            mine["cost_usd"] += cost
+    for mine in by_agent.values():
+        mine["cost_usd"] = round(mine["cost_usd"], 6)  # not to the cent, so the parts add up to the total
+    return round(total, 2), total_tokens, by_agent
 
 
 def short_tokens(n):
@@ -1336,13 +1392,245 @@ def sync(job):
             claude = usage(job) if "claude" in runtimes_used else None
             codex_usage.update(job, d, CONFIG.get("prices_usd_per_mtok", {}), claude)
         else:
-            job["cost_usd"], job["tokens"] = usage(job)
+            job["cost_usd"], job["tokens"], job["usage_by_agent"] = usage(job)
     except Exception as e:  # an estimate never blocks a state change: the job keeps the figures it has
         if "codex" in runtimes_used:
             job["usage_status"] = "partial" if job.get("tokens") else "unavailable"
         print(f"job: warning: {job['id']}: cost estimate failed, cost_usd and tokens not updated: "
               f"{type(e).__name__}: {' '.join(str(e).split())}", file=sys.stderr)
     return job
+
+
+# ---- Eval data: what replaying the job later needs ---------------------------
+#
+# job.json also records where a job started, so it can be replayed once its
+# branch is gone. None of it decides a move: a value that can't be read is
+# saved as null, with a warning, and the job goes on.
+
+
+def eval_warning(job, e):
+    print(f"job: warning: {job['id']}: eval data: {' '.join(str(e).split())}", file=sys.stderr)
+
+
+def eval_git(job, path, *args):
+    """A git command's output in the checkout at path, or None, with a warning, when it fails."""
+    try:
+        return run(["git", *args], cwd=path).stdout.strip()
+    except (Refused, OSError) as e:
+        eval_warning(job, e)
+        return None
+
+
+def record_intake_checkout(job):
+    """Save the commit intake reads, each repo's own checkout, as `intake_sha`, and whether tracked files there
+    differ from it as `intake_dirty`: one value, or in a workspace, where intake picks the repo, one per repo."""
+    sha, dirty = {}, {}
+    for name, repo in ws().repos.items():
+        sha[name] = eval_git(job, repo.path, "rev-parse", "HEAD")
+        changes = eval_git(job, repo.path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
+        dirty[name] = None if changes is None else bool(changes)
+    if not ws().multi:
+        (sha,), (dirty,) = sha.values(), dirty.values()
+    job["intake_sha"], job["intake_dirty"] = sha, dirty
+
+
+def record_base(job):
+    """Save the commit the job's branch starts from as `base_sha`. That's origin/<base> as open_worktree() fetched
+    it, or, for a branch an earlier attempt left, as it was then: the merge-base is right for both."""
+    job["base_sha"] = eval_git(job, repo_of(job).path, "merge-base", f"refs/heads/{job['branch']}",
+                               f"refs/remotes/origin/{base(job)}")
+
+
+def branch_head(job):
+    """The head of the job's branch on origin, with what a person added since the factory pushed it, or None when the
+    branch is gone or no longer holds the factory's pushed head."""
+    repo, head, ref = repo_of(job), job["pushed_head"], f"refs/remotes/origin/{job['branch']}"
+    steps = (["git", "fetch", "origin", job["branch"]], ["git", "merge-base", "--is-ancestor", head, ref])
+    if any(run(cmd, cwd=repo.path, check=False).returncode != 0 for cmd in steps):
+        return None
+    return patches.git(repo.path, "rev-parse", ref).stdout.strip()
+
+
+def record_reference(job, stage):
+    """Keep the job's accepted change as reference.patch: at handoff the branch as it's handed over, and at merged
+    what landed on the base. `reference_patch` in job.json names the two commits it's between, or is
+    `unavailable`, with the reason in `reference_patch_reason`."""
+    repo, head, handed = repo_of(job), job.get("pushed_head"), job.get("reference_patch") or ""
+    job.pop("reference_patch_reason", None)
+    dest = job_dir(job["id"]) / "reference.patch"
+    try:
+        if not head:
+            raise patches.NotFound("the factory has no pushed commit on record for this job")
+        if stage == "handoff":
+            old, new = patches.merge_base(repo.path, repo.base, head), head
+        else:
+            forwarded = None
+            for tip in dict.fromkeys((branch_head(job) or head, head)):  # the branch may have moved on since the merge
+                try:
+                    old, new = patches.landed(repo.path, repo.base, tip)
+                    break
+                except patches.NotFound as e:
+                    why = e
+                    if isinstance(e, patches.FastForward):
+                        forwarded = forwarded or tip
+            else:  # a fast-forward landed on the base the job was handed over on, unless the base was merged in since
+                if not (forwarded and handed.endswith(f"..{head}")) or patches.git(
+                        repo.path, "log", "--merges", "--format=%H", f"{head}..{forwarded}").stdout:
+                    raise why
+                old, new = handed.split("..")[0], forwarded
+        dest.unlink(missing_ok=True)
+        patches.write(repo.path, old, new, dest)
+        job["reference_patch"] = f"{old}..{new}"
+    except (patches.PatchError, OSError) as e:
+        job["reference_patch"], job["reference_patch_reason"] = "unavailable", " ".join(str(e).split())
+        if not isinstance(e, patches.NotFound):
+            eval_warning(job, e)
+        with contextlib.suppress(OSError):
+            dest.unlink(missing_ok=True)  # the handoff's: what landed may differ
+
+
+def record_merge(job):
+    """Save the head of the job's branch as it merged as `merged_head`: what the factory submitted, or for a merge
+    made by hand the PR's head on GitHub, and in git mode the commit git matched, with what a person added to it.
+    For a job merged out of needs-human, also save whether it got new commits since, as `changed_since_escalation`.
+    Either is null when it can't be told. `merged_commits` has every commit that landed, for record_reverts(); empty
+    when git can't tell which. Needs record_reference() first."""
+    repo, pushed, escalated = repo_of(job), job.get("pushed_head"), job["stage"] == "needs-human"
+    old, _, new = job["reference_patch"].partition("..")
+    merged, whole = pushed, True  # whole: nothing can have been added after merged
+    changed, commits = None, []
+    try:
+        if new:
+            commits = patches.git(repo.path, "log", "--format=%H", f"{old}..{new}").stdout.split()
+        if not submitted(job) and host(job).kind == "github" and job.get("pr"):
+            status = host(job).merge_status(job)
+            merged = status["head"] if status["state"] == "MERGED" else None  # `job merged` takes any PR
+            for ref in (job["branch"], f"refs/pull/{job['pr']}/head"):  # GitHub keeps the second once the first is gone
+                run(["git", "fetch", "origin", ref], cwd=repo.path, check=False)
+        elif not submitted(job) and pushed:
+            parents = patches.git(repo.path, "log", "-1", "--format=%P", new).stdout.split() if new else []
+            if len(parents) > 1 and parents[0] == old:
+                merged = parents[1]
+            else:
+                merged = branch_head(job)
+                # The branch may be gone, or have moved on since the merge: then only the pushed head is known to be in.
+                late = merged and not host(job).is_merged({**job, "pushed_head": merged}) and host(job).is_merged(job)
+                if late or not merged:
+                    merged, whole = pushed if late or new else None, False
+        if escalated and whole and merged and job.get("escalated_head"):
+            changed = patches.added(repo.path, repo.base, old if new else None, job["escalated_head"], merged)
+    except (patches.PatchError, codehosts.HostError, OSError) as e:
+        merged = None
+        eval_warning(job, e)
+    job["merged_head"], job["merged_commits"] = merged, commits
+    if escalated:
+        job["changed_since_escalation"] = changed
+
+
+OUTCOMES = ("clean-merge", "merged-after-feedback", "escalated-merged-as-is", "escalated-changed", "rejected-by-intake",
+            "rejected-by-human", "delivered", "reverted", "reopened", "pending")
+
+
+def derived_outcome(job):
+    """How the job turned out, judged by what people did with it: one of OUTCOMES, or None when a job was merged after
+    it escalated and nothing says whether it was changed first."""
+    d, stage = job_dir(job["id"]), job["stage"]
+    if stage == "rejected":
+        return "rejected-by-human" if (d / "rejection.md").exists() else "rejected-by-intake"
+    if stage not in {"merged", "delivered"}:
+        return "pending"
+    if job.get("reverted"):
+        return "reverted"
+    if job.get("reopened_by"):
+        return "reopened"
+    if stage == "delivered":
+        return "delivered"
+    # `job feedback` says on the file's third line when it came.
+    feedback = ["".join(p.read_text(encoding="utf-8").splitlines()[2:3]) for p in d.glob("feedback-*.md")]
+    if any(line.endswith(" after the job escalated.") for line in feedback):
+        return "escalated-changed"
+    if "escalated_head" in job or first_line(d / "decision.md") == "ESCALATE":
+        changed = job.get("changed_since_escalation")
+        return None if changed is None else "escalated-changed" if changed else "escalated-merged-as-is"
+    return "merged-after-feedback" if feedback else "clean-merge"
+
+
+NO_OUTCOME = "can't tell whether it was changed between its escalation and its merge; set its outcome with `job label`"
+
+
+def set_outcome(job):
+    """Derive the job's outcome into job.json `outcome`, and return its label, or None when it can't be told. One the
+    operator set stays."""
+    had = job.get("outcome") or {}
+    if had.get("source") == "operator":
+        return had["label"]
+    label = derived_outcome(job)
+    if label is None:
+        job.pop("outcome", None)
+    elif label != had.get("label"):
+        job["outcome"] = {"label": label, "source": "derived", "t": now()}
+    return label
+
+
+REVERT_DAYS = 30  # how long after its merge a job is watched for a revert
+
+
+def record_reverts(jobs):
+    """Save the commit that reverts a merged job's work on its base branch as `reverted`, once, for the jobs merged in
+    the last REVERT_DAYS. It takes one fetch and one log for each repo. A failure is only a warning."""
+    since = (datetime.now(timezone.utc) - timedelta(days=REVERT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    watched = {}
+    for j in jobs:
+        if j["stage"] == "merged" and "reverted" not in j and (j["ended"] or "") >= since:
+            watched.setdefault(j.get("repo"), []).append(j)
+    for name, merged in watched.items():
+        try:
+            repo = repo_of(merged[0])
+            patches.git(repo.path, "fetch", "origin", repo.base)
+            log = patches.git(repo.path, "log", f"--since={since}", "--grep=This reverts commit", "--format=%x00%H%n%B",
+                              f"refs/remotes/origin/{repo.base}").stdout
+            for entry in reversed(log.split("\0")[1:]):  # oldest first
+                sha, _, message = entry.partition("\n")
+                undone = re.findall(r"This reverts commit ([0-9a-f]{7,40})", message)
+                for j in merged:
+                    own = {j.get("merged_head"), j.get("pushed_head"), *j.get("merged_commits", [])} - {None}
+                    # A commit of the job's own that undoes an earlier one of its commits is part of its work.
+                    if "reverted" not in j and sha not in own and any(c.startswith(u) for c in own for u in undone):
+                        j["reverted"] = {"sha": sha, "t": now()}
+                        set_outcome(j)
+                        save(j)
+        except Exception as e:  # nothing here may stop the sweep
+            print(f"job: warning: merged jobs{f' in {name}' if name else ''} weren't checked for reverts: "
+                  f"{' '.join(str(e).split())}", file=sys.stderr)
+
+
+def keep_transcripts(job):
+    """Copy the job's agent transcripts into its folder's transcripts/, since Claude Code deletes its own after a
+    while: the bytes as they are, gzipped, and the files kept beside a transcript under the same agent-<id> name.
+    A transcript copied before is copied again only once it has grown, and none is ever deleted."""
+    dest = job_dir(job["id"]) / "transcripts"
+    try:
+        paths = list(transcripts_dir().glob("*/subagents/agent-*.jsonl"))
+    except Exception as e:  # the folder can change, or not be readable, while it's listed
+        return eval_warning(job, f"no transcripts were kept: {type(e).__name__}: {e}")
+    for path in paths:
+        try:
+            with path.open("rb") as f:
+                if not names_job(path, f, job):
+                    continue
+                dest.mkdir(exist_ok=True)
+                kept, tmp = dest / f"{path.name}.gz", dest / f"{path.name}.gz.tmp"
+                # A gzip file ends with the size of what it holds.
+                if not kept.exists() or int.from_bytes(kept.read_bytes()[-4:], "little") < path.stat().st_size:
+                    f.seek(0)
+                    with gzip.open(tmp, "wb") as out:
+                        shutil.copyfileobj(f, out)
+                    tmp.replace(kept)
+            for beside in path.parent.glob(f"{path.stem}.*"):
+                if beside != path and beside.is_file():
+                    shutil.copyfile(beside, dest / beside.name)
+        except Exception as e:  # not only an OSError: names_job() reads a format that isn't documented
+            eval_warning(job, f"transcript {posix(path)} wasn't kept: {type(e).__name__}: {e}")
 
 
 # ---- Transitions -----------------------------------------------------------
@@ -1861,6 +2149,8 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         # The merge stands either way; a tracker hiccup is only a warning.
         tracker_step(job, "the issue wasn't updated after the merge", lambda j: tracker().on_merged(j, how))
         queue_waiting_splits(job, "merged")
+        record_reference(job, stage)  # while the branch is still on origin
+        record_merge(job)
         # GitHub may already have deleted the branch on merge.
         run(["git", "push", "origin", "--delete", job["branch"]], cwd=repo_of(job).path, check=False)
 
@@ -1938,6 +2228,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
                 open_subtask(job)
             # Each step from here on can be run again: a move that stopped part way is retried as a whole.
             open_worktree(job)
+            record_base(job)
             if not job.get("accept_posted"):
                 tracker().comment(track(job), f"{title}\n\n{intake_body()}")
                 job["accept_posted"] = True
@@ -1945,6 +2236,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
             tracker_step(job, f"{track_ref(job)} wasn't moved to its in-progress status", tracker().on_started)
             if splits:
                 file_splits(job, splits)
+            event_note(job, base_sha=job["base_sha"])  # after the saves above: each one clears the notes
         else:  # on the issue: it has no sub-task yet
             tracker().comment(track(job), f"{title}\n\n{intake_body()}")
             if stage == "needs-info":
@@ -2095,6 +2387,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         tracker().add_label(track(job), LABELS["files_ready"])
         if deliverables.has_code(job):
             tracker().add_label(track(job), LABELS["handoff"])
+            record_reference(job, stage)
         else:
             tracker_step(job, f"{track_ref(job)} wasn't moved on", tracker().on_files_handoff)
         queue_waiting_splits(job, "handoff")
@@ -2124,6 +2417,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         ]
         tracker().comment(track(job), "\n".join(lines))
         tracker().add_label(track(job), LABELS["handoff"])
+        record_reference(job, stage)
         queue_waiting_splits(job, "handoff")
 
     elif old in {"needs-human", "handoff"}:  # → build, with feedback
@@ -2218,6 +2512,7 @@ def finish(job, stage):
                 body += f"\n\nThe work so far is on branch `{job['branch']}`."
             tracker().comment(track(job), body)
         tracker().add_label(track(job), LABELS["needs_human"])
+        job["escalated_head"] = gated_commit(job)
 
     # Parking pauses the current stage. The event log already records the pause.
     # Restoring it under the same runtime must leave dispatch history untouched.
@@ -2231,6 +2526,14 @@ def finish(job, stage):
         job.pop("parked", None)
     if stage in TERMINAL:
         remove_worktree(job)
+    if stage in TERMINAL | WAITING:
+        keep_transcripts(job)
+    if stage in TERMINAL:
+        try:
+            if set_outcome(job) is None:
+                eval_warning(job, NO_OUTCOME)
+        except (OSError, ValueError) as e:
+            eval_warning(job, f"outcome not set: {e}")
 
     job["ended"] = now() if stage in TERMINAL | WAITING else None
     return job
@@ -2423,12 +2726,20 @@ def cmd_create(arg):
         job["split_from"] = track_ref(parent)
     try:
         write_issue_md(job)
+        record_intake_checkout(job)
         save(job)
     except BaseException:
         # A half-made job folder would hold the job id and confuse the next
         # create; take it away so the create can simply be run again.
         shutil.rmtree(job_dir(job_id), ignore_errors=True)
         raise
+    if last:
+        try:
+            last.setdefault("reopened_by", []).append(job_id)
+            set_outcome(last)
+            save(last)
+        except (OSError, ValueError) as e:  # the new job is made either way
+            eval_warning(last, f"reopened_by not saved: {e}")
     print(job_id)
 
 
@@ -2589,6 +2900,8 @@ def queue_rows(on_moved=None, peek=False, park_withdrawn=False):
                 moved.append(("closed?",) + other_rows[-1][1:])
     for rows in (running_rows, replied_rows):  # the ones not listed go among the rest
         rows.sort(key=lambda row: issue_sort_key(row[1]))
+    if not peek:
+        record_reverts(everything)
     # Jobs already in a running stage hold a slot whether or not an agent is on them.
     slots = CONCURRENCY - len(running(jobs.values()))
     rows, admitted = list(running_rows), []
@@ -2898,6 +3211,9 @@ def cmd_merge(job):
     if gate.returncode == 2:  # it couldn't run (a lock error, a setup error), so it judged nothing
         raise Refused(f"{job['id']} stays in merging: the merge gate couldn't run, so nothing was pushed or merged. "
                       f"Fix this, then run factory/bin/job merge {job['id']} again:\n{gate.stderr.strip()}")
+    for line in gate.stderr.splitlines():
+        if line.startswith("gate: warning: "):
+            print(line, file=sys.stderr)
     if gate.returncode != 0:
         return fail(f"The gate failed after syncing with {b}. "
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}", "merge-failed")
@@ -2995,8 +3311,14 @@ def cmd_feedback(job, text, from_issue=False):
             else "after the branch was handed off")
     title = f"# Feedback {k} (from the ticket)" if from_issue else f"# Feedback {k}"
     who = f"Pulled from {track_ref(job)} by" if from_issue else "From"
-    (d / f"feedback-{k}.md").write_text(f"{title}\n\n{who} @{operator()['name']} {when}.\n\n{text.strip()}\n", encoding="utf-8")
-    save(advance(sync(job), "spec" if held else "build"))
+    feedback = d / f"feedback-{k}.md"
+    feedback.write_text(f"{title}\n\n{who} @{operator()['name']} {when}.\n\n{text.strip()}\n", encoding="utf-8")
+    try:
+        advance(sync(job), "spec" if held else "build")
+    except BaseException:
+        feedback.unlink()  # no round came of it, and the job's outcome goes by these files
+        raise
+    save(job)
     print(f"{job['id']}: feedback-{k}.md, " + ("back to the spec writer" if held else f"round {job['round']}"))
     if left_out:
         print(f"job: warning: {job['id']}: left out comments from {', '.join(sorted(set(left_out)))}: not the issue's "
@@ -3020,6 +3342,28 @@ def cmd_spec_approval(job):
               f"at {approval['at']}; its Decisions needed are settled.")
     else:
         print(f"Spec approval: stale. spec.md changed after @{approval['by']} approved it at {approval['at']}.")
+
+
+def cmd_outcome(job):
+    if "reopened_by" not in job:  # a job reopened before that was recorded: the new job has the link
+        later = [j["id"] for j in peek_jobs() if j.get("reopen_of") == job["id"]]
+        if later:
+            job["reopened_by"] = later
+    label = set_outcome(job)
+    save(job)
+    if label is None:
+        die(f"{job['id']}: {NO_OUTCOME}")
+    print(label)
+
+
+def cmd_label(job, label, note):
+    if label not in OUTCOMES:
+        die(f"{label!r} isn't an outcome; use one of: {', '.join(OUTCOMES)}")
+    job["outcome"] = {"label": label, "source": "operator", "t": now()}
+    if note.strip():
+        job["outcome"]["note"] = note.strip()
+    save(job)
+    print(f"{job['id']}: {label}")
 
 
 def cmd_reject(job, text):
@@ -3184,6 +3528,39 @@ def cmd_effort(agent):
         print(effort)
 
 
+def cmd_spawned(job, agent):
+    """Record what a fresh spawn of agent runs with, before it: a resume keeps its spawn's prompt and model."""
+    routed = job["agents"] or {}
+    reviewer = agent.removeprefix("reviewer-")
+    if agent in AGENT_MODELS:
+        setting = agent_setting(agent)
+    elif agent != reviewer and reviewer in routed.get("reviewers", {}):
+        setting = {"model": routed["reviewers"][reviewer], "effort": routed.get("effort", {}).get(reviewer)}
+    else:
+        die(f"spawned: {agent} isn't intake, spec-writer, builder, approver or reviewer-<r> for a reviewer "
+            f"{job['id']} was routed to")
+    files = {"agent": ROOT / ".claude" / "agents" / f"{agent}.md", "config": FACTORY / "config.json",
+             "skill": ROOT / ".claude" / "skills" / "factory" / "SKILL.md"}
+    hashes = {}
+    for name, path in files.items():
+        try:
+            hashes[f"{name}_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as e:
+            eval_warning(job, e)
+            hashes[f"{name}_sha256"] = None
+    commit = dirty = None
+    if not ws().multi or (ROOT / ".git").exists():  # a workspace's folder needn't be a git checkout
+        commit = eval_git(job, ROOT, "rev-parse", "HEAD")
+        changes = eval_git(job, ROOT, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                           "--ignored", "--", *(posix(p.relative_to(ROOT)) for p in files.values()))
+        dirty = None if commit is None or changes is None else bool(changes)
+    spawn = {"agent": agent, "model": setting.get("model"), "effort": setting.get("effort"), **hashes,
+             "factory_commit": commit, "factory_dirty": dirty}
+    job.setdefault("provenance", []).append({"round": job["round"], "t": now(), **spawn})
+    _queued.setdefault(job["id"], []).append({"event": "spawn", **spawn})
+    save(job)
+
+
 def cmd_comment(job, text):
     if not text.strip():
         die("no comment on stdin")
@@ -3322,6 +3699,10 @@ def main(argv):
             cmd_approve_spec(resolve(args[0]))
         elif cmd == "spec-approval" and len(args) == 1:
             cmd_spec_approval(resolve(args[0]))
+        elif cmd == "outcome" and len(args) == 1:
+            cmd_outcome(resolve(args[0]))
+        elif cmd == "label" and len(args) == 2:
+            cmd_label(resolve(args[0]), args[1], "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:
@@ -3342,6 +3723,8 @@ def main(argv):
             cmd_model(args[0])
         elif cmd == "effort" and len(args) == 1:
             cmd_effort(args[0])
+        elif cmd == "spawned" and len(args) == 2:
+            cmd_spawned(resolve(args[0]), args[1])
         elif cmd == "comment" and len(args) == 1:
             cmd_comment(resolve(args[0]), sys.stdin.read())
         elif cmd == "new-issue" and len(args) == 1:

@@ -175,10 +175,23 @@ def update(job, folder, prices, claude):
     costs = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
     tokens = sum(r["input_tokens"] + r["output_tokens"] for r in rows)
     if claude is not None:
-        if any(claude):
-            job["claude_usage"] = {"cost_usd": claude[0], "tokens": claude[1]}
+        claude_cost, claude_tokens, by_agent = claude
+        if claude_cost or claude_tokens or by_agent:
+            job["claude_usage"] = {"cost_usd": claude_cost, "tokens": claude_tokens,
+                                   "usage_by_agent": by_agent}
         else:
             partial = True
+            # Keep attribution from the last Claude-only sync if its transcripts
+            # vanished before takeover. The mixed total is not a Claude subtotal.
+            previous = job.get("claude_usage")
+            if previous is not None and "usage_by_agent" in job:
+                previous.setdefault("usage_by_agent", job["usage_by_agent"])
+            elif previous is None and job.get("usage_by_agent"):
+                agents = job["usage_by_agent"]
+                job["claude_usage"] = {"cost_usd": round(sum(a["cost_usd"] for a in agents.values()), 2),
+                                       "tokens": sum(a["tokens"] for a in agents.values()),
+                                       "usage_by_agent": agents}
+        job.pop("usage_by_agent", None)
         if job.get("claude_usage"):
             tokens += job["claude_usage"]["tokens"]
             costs.append(job["claude_usage"]["cost_usd"])

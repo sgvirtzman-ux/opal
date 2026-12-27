@@ -22,6 +22,7 @@ skim a job on the dashboard and read the detail only where it matters.
 | Code host | `factory/lib/codehost.py` | The only code that knows where the repo is hosted: GitHub PRs, or plain git with a hand-off to the team. |
 | Workspace | `factory/lib/workspace.py` | Which repos the factory builds: the one it lives in, or several clones in the folder it lives in. |
 | Deliverables | `factory/lib/deliverables.py` | Files a job hands over instead of, or as well as, code: SQL scripts and data the team runs by hand. |
+| Patches | `factory/lib/patches.py` | The diffs kept in a job's folder: what each round was judged on, and what landed. |
 | Codex orchestrator | `.agents/skills/factory/SKILL.md` | The session running `$factory run` delegates to generated `.codex/agents/*.toml` profiles. |
 | Claude orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
 | Agents | `.claude/agents/*.md` | One file per role. Each reads files, writes exactly one file, and replies with one line. |
@@ -102,6 +103,11 @@ The authoritative gate still runs before review.
   for pricing. A mixed job's total therefore combines different token
   conventions. Estimates exclude the parent session and may be partial or
   unavailable when logs or prices are missing. They cannot predict a bill.
+- Eval spawn provenance and raw transcript archival use Claude Code's
+  prompt files and transcript format. Codex records stage and agent settings
+  and keeps derived usage per thread. For mixed jobs, Claude per-agent usage
+  is stored under `claude_usage.usage_by_agent` alongside its Claude subtotal.
+  Round patches and outcomes are shared by both runtimes.
 - The [parity matrix](factory/docs/parity.md) distinguishes automated
   fixtures from live runs. A passing fixture cannot establish model quality,
   hook trust, operator steering or native behavior on an untested surface.
@@ -519,11 +525,145 @@ cache-write tokens of those messages, each message once, with a model that has
 no price still counted. Cache reads are left out of the count, though they are
 priced in the cost. A `job.json` keeps the count it was last synced with, so a
 finished job synced before cache reads were left out keeps its larger count
-until it is synced again. Tokens are the like-for-like measure
+until it is synced again. It also records `usage_by_agent`: for each agent
+(`intake`, `spec-writer`, `builder`, `approver`, `reviewer-<r>`) its `spawns`,
+`tokens`, `cost_usd` and `seconds`, so the effect of a change to one agent can
+be measured on that agent. A spawn is a transcript, and its seconds run from
+the first entry to the last, so for a builder resumed in a later round they
+include the wait in between. The parts add up to the job's totals; their costs
+aren't rounded to the cent. Which agent a transcript is of comes from the
+`agent-<id>.meta.json` Claude Code keeps beside it (`agentType`); one that
+doesn't say counts under `unknown`. Tokens are the like-for-like measure
 across models and plans, so the pages and `job summary` show both. The
 orchestrator's own tokens are still unattributed to any job. The
 transcript format isn't a documented interface, so a Claude Code update could
 break this.
+
+**A job records what replaying it needs.** Grading the factory on past jobs
+means putting a repo back the way an agent saw it, after the branch is merged
+and deleted. So `factory/bin/job` saves these in `job.json`:
+
+- `intake_sha`: the commit checked out in the repo intake reads, when the job
+  was created. `intake_dirty` is `true` when tracked files there had
+  uncommitted changes, so the commit alone isn't what intake read. Untracked
+  and ignored files don't count. In a workspace, where intake picks the repo,
+  both are maps with one entry per repo in `repos`.
+- `base_sha`: the commit the job's branch starts from, which is where
+  `origin/<base>` was when the worktree was made.
+- `provenance`: a list with one record per agent spawned, so a result can be
+  tied to the config and prompt behind it. The orchestrator runs `factory/bin/job
+  spawned <id> <agent>` right before each fresh spawn; a `SendMessage` resume
+  adds none, since it keeps the prompt and model of its spawn. A record has the
+  `agent`, `round` and `t`; the `model` and `effort` the factory resolved
+  (`agent_models`, or the routing in `job.json` `agents` for a reviewer), `null`
+  when the frontmatter or Claude Code's default decides; `agent_sha256`,
+  `config_sha256` and `skill_sha256`, the hashes of the agent's file,
+  `config.json` and `SKILL.md`; and `factory_commit`, the commit checked out in
+  the folder that holds `factory/`, with `factory_dirty` `true` when any of the
+  three files isn't as that commit has it. A workspace folder that isn't a git
+  repo has `null` for both.
+- `reference_patch`: the commits `reference.patch` (below) is between, as
+  `<old>..<new>`, or `unavailable`, with why in `reference_patch_reason`.
+- `escalated_head`: the gated commit (`COMMIT` in the round's `checks.md`) when
+  the job last moved to `needs-human`, or `null` when no gate had run.
+  `merged_head`: the head of the branch as it merged. That's `pushed_head` when
+  the factory merged it, the PR's head on GitHub when a person did, and in git
+  mode the commit git matched, with commits a person added when git shows them;
+  `null` when none of that can be told.
+  `changed_since_escalation`: for a job merged out of `needs-human`, whether the
+  branch got new commits after `escalated_head`, merges of the base left out, or
+  `null` when git can't tell, as when the branch was rewritten since.
+- `merged_commits`: every commit that landed with the job, from the range in
+  `reference_patch`; empty when that's `unavailable`.
+- `reverted`: the `sha` of the commit that reverted the job's work, and `t`,
+  when the factory saw it. Each `job queue` that isn't a `--peek` looks for one
+  on the base branch for 30 days after a job merged: a commit whose message says
+  `This reverts commit <sha>`, as `git revert` and GitHub's Revert button write
+  it, where `<sha>` is one of `merged_commits`, `merged_head` or `pushed_head`.
+  It's saved once and never cleared, and the queue's output doesn't mention it.
+  A commit among `merged_commits` that undoes an earlier one doesn't count. When
+  `reference_patch` is `unavailable`, as after a squash merge of several commits,
+  git can't tie the commit that landed to the job, so its revert usually isn't
+  seen.
+- `reopened_by`: the ids of the jobs started because this one's ticket was
+  reopened, the other side of their `reopen_of`.
+- `outcome`: how the job turned out, judged by what people did with it (below).
+
+It also keeps the diffs themselves, since the branch they're on is deleted:
+
+- `round-<N>/diff.patch`: what the round's reviewers and the approver judged,
+  from the merge-base with `origin/<base>` to the `COMMIT` in `checks.md`. The
+  gate writes it beside `checks.md`, on PASS and FAIL, and `gate --merge` writes
+  `merge-diff.patch` beside `merge-checks.md`. The gate's output and
+  `checks.md` don't mention it.
+- `reference.patch`: what was accepted. At `handoff` it's the branch as handed
+  over. At `merged` it's replaced by what landed on the base branch: the merge
+  commit against its first parent, a rebase merge's commits, matched by their
+  changes, or for a fast-forward everything since the base it was handed over
+  on (`unavailable` when the base was merged into the branch after that, since
+  git can't tell the two apart). Commits a person added to the branch before
+  merging it count, but after a rebase merge or a fast-forward git shows them
+  only while the branch is still on `origin`. When git can't tell what landed,
+  as after a squash merge, there's no file and `reference_patch` says so.
+
+A patch over 5 MB isn't cut short: its file holds `git diff --stat` instead,
+after a first line that starts `PATCH TOO LARGE` and gives the size. A job that
+delivers only files has no patches; `round-<N>/deliverables/` is its record.
+
+And it keeps `transcripts/`, the only record of what each agent read, ran and
+reasoned, because Claude Code deletes its own copies after `cleanupPeriodDays`
+(30 by default). Each time a job finishes or starts to wait on someone,
+`factory/bin/job` copies in every subagent transcript the job's cost counts,
+found by the same `Job folder:` match, as `agent-<id>.jsonl.gz`, and whatever
+Claude Code keeps beside it under the same `agent-<id>` name as it is. A later
+finish adds new transcripts and refreshes ones that grew, and none is deleted.
+The bytes are copied unread: their format is Claude Code's, not the factory's,
+and it can change.
+
+A job for a reopened ticket records its own values. None of this decides
+anything: a field that can't be read is `null` (`reference_patch` is
+`unavailable`), a patch or transcript that can't be written is left out, each
+with a warning, and the move goes on. Jobs from before a field existed don't
+have it, so a reader takes a missing one, like `null`, as unknown.
+
+**Every finished job gets a label for how it turned out.** Grading intake and
+the approver on past jobs needs to know what people did with their decisions.
+`outcome` in `job.json` says it in one word:
+
+| Label | The job |
+| --- | --- |
+| `clean-merge` | merged with no feedback and no escalation |
+| `merged-after-feedback` | merged after feedback, but never escalated |
+| `escalated-merged-as-is` | merged out of `needs-human` with no new round and no new commits but merges of the base |
+| `escalated-changed` | escalated, then merged after a feedback round or new commits |
+| `rejected-by-intake`, `rejected-by-human` | was rejected; by a human when there's a `rejection.md` |
+| `delivered` | delivered files the team ran |
+| `reverted` | was merged, and its work reverted on the base branch (`reverted`), whatever else happened |
+| `reopened` | was merged or delivered, and its ticket reopened (`reopened_by`), whatever came before |
+| `pending` | isn't finished |
+
+The factory derives it when a job finishes, whichever command finished it, and
+again when its ticket is reopened or its work reverted; `job outcome <id>` does
+the same on request, such as for jobs from before the label existed. When a job
+was merged out of `needs-human` and nothing says whether it was changed first
+(an older job, or a branch that was squashed and deleted in git mode), it gets
+no label but a warning, since a guess would be worse than a gap. `job label
+<id> <label>` sets one by hand, with a note on stdin, and no derived label
+replaces it. `source` says which it is: `derived` or `operator`.
+
+**The guardrails in the agent files are marked.** An eval loop that tunes the
+agents' prompts and is scored on agreeing with past outcomes could learn to
+weaken a guardrail, by escalating less often, say. So the parts of
+`.claude/agents/*.md` it must not change sit between `<!-- eval:locked id=<id>
+-->` and `<!-- /eval:locked -->` lines: what the agent may write, the rules on
+live databases, the trust boundary on issue text, intake's risk and surface
+definitions, the approver's conditions and must-escalate list, and the formats
+scripts parse. A file's output template is locked whole, because a marker
+inside its code block would be copied into the agent's file. The frontmatter is
+locked without markers. `factory/bin/lockcheck <before> <after>`, or `--ref
+<git-ref>` against the working tree, exits 1 and names the file and block when
+any of that differs. Only the eval loop runs it. The gate doesn't, since people
+still change guardrails through ordinary jobs and review.
 
 **Two pages to look at it, and no new writers.** The board
 (`factory/dashboard.html`) is for running the factory; Opal Works
@@ -544,17 +684,21 @@ network, so it installs by copying files like everything else.
 **Each job keeps an event log.** `job.json` holds only where a job stands now,
 so `factory/bin/job`'s `save()`, its only writer, also appends what each save
 changed to `factory/jobs/<job-id>/events.jsonl`, one compact JSON line per
-event, after the new `job.json` is in place: `created`, `baseline`, `gate`,
-`verdict`, `pr` and `stage`. Every line has `v` (1), `t` (UTC, milliseconds),
-`job`, `event`, and the job's `stage`, `round` and `cost_usd` after it. A
-`stage` line to `needs-human` names its `cause` (`builder-blocked`,
-`gate-failed`, `rounds-exhausted`, `off-gated-commit`, `reviewer-failed`,
-`approver`, `merge-failed`); one back to `build` after feedback, or back to
-`spec` for a held spec, names the `feedback` file;
-one to `parked` has its `reason` (`ticket closed` or `label removed`);
-`merged` or `delivered` marked by hand has `manual: true`. Lines hold ids,
-fixed values, numbers, the issue title and the PR URL, never free text. A
-failed append only warns, and the move is saved all the same. To read it:
+event, after the new `job.json` is in place: `created`, `baseline`, `spawn`,
+`gate`, `verdict`, `pr`, `stage`, `reverted` and `outcome`. Every line has `v`
+(1), `t` (UTC, milliseconds), `job`, `event`, and the job's `stage`, `round`
+and `cost_usd` after it. A `stage` line to `needs-human` names its `cause`
+(`builder-blocked`, `gate-failed`, `rounds-exhausted`, `off-gated-commit`,
+`reviewer-failed`, `approver`, `merge-failed`); one back to `build` after
+feedback, or back to `spec` for a held spec, names the `feedback` file; one to
+`parked` has its `reason` (`ticket closed` or `label removed`); the one from
+`intake` to `spec` has the `base_sha`, and the `created` line the `intake_sha`,
+as in `job.json`; a `spawn` line has the fields of its `provenance` record; an
+`outcome` line, one each time the label changes, has the `label` and its
+`source`; a `reverted` line has the `sha`; `merged` or `delivered` marked by
+hand has `manual: true`. Lines hold ids, fixed values, numbers, the issue title
+and the PR URL, never free text. A failed append only warns, and the move is
+saved all the same. To read it:
 
 - No file means no history. A `baseline` first line means the history starts
   partway through the job.

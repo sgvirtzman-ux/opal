@@ -140,6 +140,12 @@ for n, stage in enumerate(["build", "review", "approve"] * 2, 1):
     job("merge", jid)
     check(f"{n} single PR and fresh merge gate", len(json.loads(state.read_text())["prs"]) == n
           and (rd / "merge-checks.md").is_file() and f.state(jid)["stage"] == "merged")
+    check(f"{n} both gates preserve replay patches across runtimes",
+          all((rd / patch).is_file() and jid + ".txt" in (rd / patch).read_text(encoding="utf-8")
+              for patch in ("diff.patch", "merge-diff.patch")))
+    # The fake GitHub host records PR state without updating the actual git base.
+    check(f"{n} missing landed commit is reported as unavailable",
+          f.state(jid)["reference_patch"] == "unavailable" and not (d / "reference.patch").exists())
 
 for issue in ("7", "8"):
     jid = f.job("create", issue, *codex).stdout.strip()

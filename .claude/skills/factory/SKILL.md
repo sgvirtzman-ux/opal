@@ -96,9 +96,12 @@ through the scripts. `factory/jobs/` is runtime state.
 <root>/factory/jobs/<job-id>/build.md
 <root>/factory/jobs/<job-id>/deliverables/              files for the team to run (files and both jobs)
 <root>/factory/jobs/<job-id>/round-<N>/checks.md        the gate's verdict for round N
+<root>/factory/jobs/<job-id>/round-<N>/diff.patch       the diff round N's gate checked (merge-diff.patch: the merge gate's)
 <root>/factory/jobs/<job-id>/round-<N>/review-<r>.md    one per routed reviewer
 <root>/factory/jobs/<job-id>/round-<N>/deliverables/    the files as round N's gate passed them
 <root>/factory/jobs/<job-id>/decision.md                APPROVE or ESCALATE
+<root>/factory/jobs/<job-id>/reference.patch            the diff that was handed off or merged
+<root>/factory/jobs/<job-id>/transcripts/               copies of the job's agent transcripts; never read them
 <root>/factory/jobs/<job-id>/feedback-<k>.md            the user's feedback on an escalated job or a held spec
 <root>/.worktrees/<job-id>/                    the job's worktree, on the job's branch
 <root>/.worktrees/<repo>/<job-id>/             the same, in a workspace
@@ -170,6 +173,13 @@ you are notified when it finishes, and you advance that job then. While agents
 run, never poll or wait yourself: before you end your turn, make sure exactly one
 queue watcher runs (see **Watching the queue**), then end your turn with a
 one-line status.
+
+Right before every fresh spawn, reviewers and respawns included, also run
+`factory/bin/job spawned <id> <agent>`, with the agent's `subagent_type`. It
+records the model, effort, prompt and config the agent runs with, and prints
+nothing. Don't run it before a `SendMessage`: a resumed agent keeps what it was
+spawned with. If it exits non-zero, tell the user the message as a warning and
+spawn the agent all the same.
 
 Every prompt starts with the job's header: the line `factory/bin/job header
 <id>` prints, copied exactly. It names the job folder, the workspace, the repo,
@@ -817,6 +827,12 @@ and `delivered` need no lease.
   issue stays open. It comes back as a new job, linked to this one, once it's
   reopened (see **Reopened tickets**) and labeled `factory` again; to retry it
   without a reopen, delete `factory/jobs/<id>` and add the label again.
+- **How a finished job turned out** ("012 was wrong, we had to redo it"): the
+  factory labels each finished job itself, and `factory/bin/job outcome <n>`
+  prints the label. When the user says it's wrong, or a `job: warning:` says a
+  job's outcome can't be told, set it with their label and, on stdin, their
+  words: `factory/bin/job label <n> <label>`. A label it doesn't know is refused
+  with the list; pick none for them.
 - **An answer to a `needs-info` question**: post their words on the issue,
   verbatim on stdin, then `factory/bin/job advance <id> intake` and go to
   **intake**:

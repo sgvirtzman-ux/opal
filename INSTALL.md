@@ -220,6 +220,7 @@ factory/bin/gate
 factory/bin/route
 factory/bin/dashboard
 factory/bin/update-check
+factory/bin/lockcheck
 factory/lib/tracker.py
 factory/lib/codehost.py
 factory/lib/workspace.py
@@ -230,6 +231,7 @@ factory/lib/runtimes.py
 factory/lib/preflight.py
 factory/lib/slots.py
 factory/lib/codex_usage.py
+factory/lib/patches.py
 factory/dashboard.html
 factory/floor.html
 factory/floor/tables.js
@@ -270,7 +272,7 @@ SRC=https://raw.githubusercontent.com/sgvirtzman-ux/opal/$COMMIT
 for f in <the paths above>; do
   mkdir -p "$(dirname "$f")" && curl -fsSL "$SRC/$f" -o "$f"
 done
-chmod +x factory/checks.sh factory/bin/job factory/bin/gate factory/bin/route factory/bin/dashboard factory/bin/update-check
+chmod +x factory/checks.sh factory/bin/job factory/bin/gate factory/bin/route factory/bin/dashboard factory/bin/update-check factory/bin/lockcheck
 ```
 
 If the user pointed at a local folder instead, copy from it. When it's a git
