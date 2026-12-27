@@ -467,7 +467,15 @@ cache-write tokens of those messages, each message once, with a model that has
 no price still counted. Cache reads are left out of the count, though they are
 priced in the cost. A `job.json` keeps the count it was last synced with, so a
 finished job synced before cache reads were left out keeps its larger count
-until it is synced again. Tokens are the like-for-like measure
+until it is synced again. It also records `usage_by_agent`: for each agent
+(`intake`, `spec-writer`, `builder`, `approver`, `reviewer-<r>`) its `spawns`,
+`tokens`, `cost_usd` and `seconds`, so the effect of a change to one agent can
+be measured on that agent. A spawn is a transcript, and its seconds run from
+the first entry to the last, so for a builder resumed in a later round they
+include the wait in between. The parts add up to the job's totals; their costs
+aren't rounded to the cent. Which agent a transcript is of comes from the
+`agent-<id>.meta.json` Claude Code keeps beside it (`agentType`); one that
+doesn't say counts under `unknown`. Tokens are the like-for-like measure
 across models and plans, so the pages and `job summary` show both. The
 orchestrator's own tokens are still unattributed to any job. The
 transcript format isn't a documented interface, so a Claude Code update could

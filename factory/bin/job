@@ -1185,8 +1185,8 @@ def valid_usage(msg):
 
 
 def names_job(path, f, job):
-    """Whether the transcript, open at its start, belongs to the job: its prompt names the job's folder. Leaves f
-    after the prompt. What the job's cost counts and what keep_transcripts() keeps both go by this."""
+    """Whether the transcript, open at its start, belongs to the job: its prompt names the job's folder. What the
+    job's cost counts and what keep_transcripts() keeps both go by this."""
     for line in f:
         try:
             entry = json.loads(line.decode("utf-8"))
@@ -1207,8 +1207,29 @@ def names_job(path, f, job):
     return False
 
 
+def agent_of(path):
+    """The factory agent a transcript is of: the subagent_type Claude Code keeps in agent-<id>.meta.json beside it, or
+    `unknown` when there's none to read or it isn't one of the factory's."""
+    try:
+        agent = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))["agentType"]
+        return agent if agent in AGENT_MODELS or agent.startswith("reviewer-") else "unknown"
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return "unknown"
+
+
+def entry_time(entry):
+    """When a transcript entry was written, or None when it doesn't say."""
+    try:
+        t = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
+        return t if t.tzinfo else None
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
 def usage(job):
-    """API-equivalent cost and token total of every subagent whose prompt names this job's folder.
+    """API-equivalent cost and token total of every subagent whose prompt names this job's folder, and the same per
+    agent: {agent: {"spawns", "tokens", "cost_usd", "seconds"}}, a spawn being a transcript, and its seconds the time
+    from its first entry to its last.
 
     Claude Code writes each subagent's messages, with model and token usage, to
     <config>/projects/<project>/<session>/subagents/agent-<id>.jsonl. Every
@@ -1226,13 +1247,14 @@ def usage(job):
     is skipped silently. sync() handles anything this raises.
     """
     prices = CONFIG["prices_usd_per_mtok"]
-    total, total_tokens = 0.0, 0
+    total, total_tokens, by_agent = 0.0, 0, {}
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
-        usage_by_message = {}
+        usage_by_message, times = {}, []
         try:
             with path.open("rb") as f:  # decoded line by line, so a bad byte costs only its own line
                 if not names_job(path, f, job):
                     continue
+                f.seek(0)
                 for line in f:
                     try:
                         entry = json.loads(line.decode("utf-8"))
@@ -1243,6 +1265,9 @@ def usage(job):
                         continue
                     if not isinstance(entry, dict):
                         continue
+                    t = entry_time(entry)
+                    if t:
+                        times = [times[0] if times else t, t]
                     msg = entry.get("message")
                     if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
                         if valid_usage(msg):
@@ -1252,12 +1277,16 @@ def usage(job):
         except OSError as e:
             transcript_warning(path, f"skipped, it can't be read ({e.strerror or type(e).__name__})")
             continue
+        mine = by_agent.setdefault(agent_of(path), {"spawns": 0, "tokens": 0, "cost_usd": 0.0, "seconds": 0})
+        mine["spawns"] += 1
+        mine["seconds"] += round((times[-1] - times[0]).total_seconds()) if times else 0
         for model, u in usage_by_message.values():
             tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
                       + u.get("cache_creation_input_tokens", 0))
             if tokens == 0 and not u.get("cache_read_input_tokens", 0):
                 continue
             total_tokens += tokens
+            mine["tokens"] += tokens
             if model not in prices:
                 # Don't let a missing price block state changes: warn and leave it out.
                 if model not in _unpriced:
@@ -1269,12 +1298,16 @@ def usage(job):
             split = u.get("cache_creation") or {}
             write_1h = split.get("ephemeral_1h_input_tokens", 0)
             write_5m = u.get("cache_creation_input_tokens", 0) - write_1h
-            total += (u.get("input_tokens", 0) * p["input"]
-                      + u.get("output_tokens", 0) * p["output"]
-                      + write_5m * p["cache_write_5m"]
-                      + write_1h * p["cache_write_1h"]
-                      + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
-    return round(total, 2), total_tokens
+            cost = (u.get("input_tokens", 0) * p["input"]
+                    + u.get("output_tokens", 0) * p["output"]
+                    + write_5m * p["cache_write_5m"]
+                    + write_1h * p["cache_write_1h"]
+                    + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
+            total += cost
+            mine["cost_usd"] += cost
+    for mine in by_agent.values():
+        mine["cost_usd"] = round(mine["cost_usd"], 6)  # not to the cent, so the parts add up to the total
+    return round(total, 2), total_tokens, by_agent
 
 
 def short_tokens(n):
@@ -1319,9 +1352,9 @@ def sync(job):
                 job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
         queue_events(job, old_gate, old_reviews)
     try:
-        job["cost_usd"], job["tokens"] = usage(job)
+        job["cost_usd"], job["tokens"], job["usage_by_agent"] = usage(job)
     except Exception as e:  # an estimate never blocks a state change: the job keeps the figures it has
-        print(f"job: warning: {job['id']}: cost estimate failed, cost_usd and tokens not updated: "
+        print(f"job: warning: {job['id']}: cost estimate failed, cost_usd, tokens and usage_by_agent not updated: "
               f"{type(e).__name__}: {' '.join(str(e).split())}", file=sys.stderr)
     return job
 
