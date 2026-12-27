@@ -118,6 +118,10 @@ The authoritative gate still runs before review.
 - The [parity matrix](factory/docs/parity.md) distinguishes automated
   fixtures from live runs. A passing fixture cannot establish model quality,
   hook trust, operator steering or native behavior on an untested surface.
+  Fresh installs and a Claude-to-Codex upgrade have been exercised against
+  local fixtures on Windows and Ubuntu under WSL. Skill-driven GitHub runs
+  from fresh installs, trusted hook continuation, capacity and restart runs,
+  and real Claude ↔ Codex takeovers still need operator evidence.
   Visual reviews need isolated browser sessions and actual page evidence.
 
 ## Decisions

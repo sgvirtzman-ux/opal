@@ -42,6 +42,13 @@ reviewers, checks, `agent_models`, routing, prices, permissions, credentials,
 price entries by key. Leave an existing Claude-only install Claude-only
 unless adding Codex was requested.
 
+When adding or updating Codex in a single repo, append any missing entries
+for `.codex/config.toml`, `.codex/hooks.json` and `.codex/rules/*` to
+`protected_paths`, alongside the project's existing entries. The gates read
+the installed configuration, so copying the hooks and rules alone leaves an
+older install's protection list unchanged. In a workspace, add the entries
+to each repo's own protection list if that repo contains these controls.
+
 **Additional files for Codex.** From the same commit copy
 `.agents/skills/factory/SKILL.md`, `factory/docs/codex-controls.md` and
 `factory/docs/parity.md`.
@@ -945,13 +952,15 @@ installs use its queue and tracker commands in step 2 below.
    Effort is set in `factory/config.json` too, never with an `effort:`
    frontmatter key. Claude Code ignores unknown keys without a warning, so a typo silently
    changes behaviour.
-4. `python3 -m json.tool factory/config.json` succeeds.
+4. `python3 -m json.tool factory/config.json` succeeds (use `python` or
+   `py` on Windows).
 5. `git check-ignore factory/jobs/x .worktrees/x` prints both paths, and
    `git status --porcelain --untracked-files=all` lists every file from step 1
    (the skill, the agents and `factory/`) as committable.
 6. With `safe-sqlcmd`: each `env-config.<environment>.json` parses, checked
    without printing it (the files may start with a byte-order mark):
-   `python3 -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig'))" <file>`.
+   `python3 -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig'))" <file>`
+   (use `python` or `py` on Windows).
    No `env-config.*.json` shows up in `git status`. Once the user has filled in
    a password for an open environment, and agrees, run `SELECT 1 AS ok` through
    the exact command form against it and check the output file holds `ok` and

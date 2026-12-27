@@ -39,7 +39,8 @@ refusals, preserve its artifacts, and keep independent jobs moving.
   ownership after interruption. Never take over a live run or release
   another session's lease. Run `job check-tracker`. Run
   `python factory/bin/update-check` once. Report unavailable/blocked updates.
-  Only update with operator permission following INSTALL.md, then restart.
+  Only update with operator permission following INSTALL.md. Release this
+  session's lease before restarting to load the updated skill and roles.
   Start the dashboard per INSTALL.md on loopback, recording your PID.
 - Start with `job queue --park` only when no agents are working, otherwise
   plain `job queue`. Respect hold, skip and wait rows. Report moved rows.
@@ -83,10 +84,13 @@ refusals, preserve its artifacts, and keep independent jobs moving.
   A withdrawn ticket parks at the next boundary. Honor the actual stage
   printed by commands, including parked and needs-human.
 - Keep one background `job watch` during long waits, gates and merges to
-  refresh the lease. Record `job lease watcher <task-id>`. On wake read
-  --startable again. Use --ignore with comma-separated failed issue ids
-  to avoid spinning. Report errors. Exit 3 or lost lease means interrupt
-  your agents, watcher and scripts immediately without moving jobs or
+  refresh the lease. Record `job lease watcher <task-id>` whenever you start
+  or replace it. On wake read `job queue --startable` again. Use `--ignore`
+  with comma-separated issue ids that failed to start or woke the watcher
+  without producing an actionable row. For a single-issue run also ignore
+  other issues that wake it. Restart the watcher if work is still running
+  after it exits with rows or `WATCH: IDLE`. Report errors. On exit 3 or
+  lost lease, interrupt your agents, watcher and scripts without moving jobs or
   releasing the lease. In watch mode when drained wait on `job watch --idle`,
   clearing ignores on WATCH: IDLE. Otherwise finish with `job summary <ids>`,
   stop your watcher and release with `job lease release` even on errors.

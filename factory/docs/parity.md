@@ -41,9 +41,12 @@ recovery and steering. A completely unattended two-job run remains unverified.
 scripts via Python with `--runtime codex` in Codex. Each checkout retained
 `factory/jobs/<id>/` with job.json, issue.md, intake.md, spec.md, build.md,
 decision.md and round-1/{checks,review-code,merge-checks}.md.
-The checked heads in table order (Claude/GPT) were d3490b0/2384a0e,
+The review gate heads in table order (Claude/GPT) were d3490b0/2384a0e,
 5f31a82/ce7826e and 16b4eea/f3db4c4. All reached intake → spec → build →
 gate → review → approve → merging → merged.
+Rechecking the six saved job folders confirmed that each had a round-one
+code review PASS and passing review and merge gates. The merge gate recorded
+the head it checked after syncing with the latest base.
 
 **Usage.** The last Codex `token_usage_record.thread_token_usage.total_tokens`
 per identified child summed to 947,407, 1,089,817 and 895,327 respectively.
@@ -56,7 +59,9 @@ establish general quality or cost parity. The operator judges the results.
 ## Repeatable comparison
 
 Run `python3 tests/test_parity.py` from the repository root on Linux or macOS.
-The Ubuntu WSL run passed 41 checks with Python 3.10.6 and Git 2.34.1.
+The Ubuntu WSL run at `0a79cae` passed 43 checks with Python 3.10.6 and
+Git 2.34.1. All 31 suites in `python3 tests/run_all.py` passed at that revision
+and again after the installation and watcher documentation changes.
 The test calls the shipped `job`, `route` and `gate` commands with default
 Claude settings and again with `--runtime codex`. Each run gets fresh local
 Git repositories, an isolated transcript directory and either a fake `gh`
@@ -134,6 +139,50 @@ builder, UX and UI evidence on the changed page in their own artifacts.
   on Windows, and skill discovery on both systems. End-to-end runs of the
   finished skill and unattended queue execution are still pending.
 
+## Documented install and upgrade checks · #130
+
+On December 27, 2026, local fixtures followed the file and verification
+steps in [INSTALL.md](../../INSTALL.md) from the parity branch at `0a79cae`
+with the installation guide's protection-list clarification. Native Windows
+used Codex CLI 0.174.0, Python 3.14.2 and Git 2.52.0.windows.1. Ubuntu under
+WSL used Codex CLI 0.174.0, Python 3.10.6 and Git 2.34.1. Both had GitHub CLI
+2.103.3 on PATH. All tracker and Git writes went to a loopback Jira fixture
+or a temporary local bare Git remote.
+
+- **Fresh Codex-only install.** Copied the guide's manifest and Codex
+  additions into a repository whose path contained spaces. Generated and
+  checked the ten role profiles with `python factory/lib/roles.py` and
+  `python factory/lib/roles.py --check`, then ran `job preflight --runtime
+  codex --threads 3`, `job check-tracker --runtime codex` and `job queue
+  --peek --runtime codex` via Python. Linux used `python3`. Both found the
+  loopback `PROJ-1` issue. `checks.sh` passed in a fresh detached worktree of
+  `origin/main`, with LF endings even under Windows `core.autocrlf=true`.
+  The installed CLI's `skills/list` returned the enabled Factory skill from
+  each install. Python 3.14's `tomllib` also parsed all ten branch profiles
+  and confirmed their role bodies and absence of model overrides. The fixture
+  omitted the Claude skill and settings.
+- **Non-Git workspace install.** Installed the same Codex components at a
+  workspace root beside two clones. On both platforms `job check-tracker`
+  accepted the configured `web` and `data` repos, each repo's checks passed
+  in its own detached worktree, and the CLI discovered the workspace skill.
+  The background dashboard served `dashboard.html` over loopback, exited
+  cleanly on a duplicate start, and reported a port occupied by a different
+  listener. Cleanup stopped only the test dashboard.
+- **Existing Claude install with Codex added.** Seeded a Claude-only install
+  from `ed32332` and brought `001-add-a-dark-mode` to `needs-info` using the
+  legacy `job` commands. Updated the shared files and added Codex per the
+  guide. The saved job and its intake and issue artifacts, check script,
+  Claude permissions file and uncommitted worktree file stayed byte-for-byte
+  identical. The tailored reviewer appeared in the generated profile, the
+  Claude builder model and effort and custom reviewer route survived, and the
+  `job summary` still showed `needs-info`. `job check-tracker` authenticated
+  with the same fixture environment on both platforms. The update retained
+  the custom protected path alongside the three Codex control entries.
+
+These checks exercised installation and migration against disposable local
+fixtures. End-to-end skill execution with a hosted tracker and authentication
+against a real credential store remain open.
+
 ## Scheduling and restart fixtures · #126
 
 `python3 tests/test_runtimes.py` schedules three jobs with six reviewers
@@ -163,6 +212,24 @@ rename into a protected path is refused by the Codex hook, self-check,
 review gate and merge gate. The interactive hook continuation after
 trusting the hook and the interactive approval denial still need evidence.
 
+The #130 fresh fixtures also ran the installed Windows and Linux commands
+on a deliberate check failure in `001-add-a-dark-mode`, using a local
+Git branch and loopback Jira. `hooks/list` reported the enabled builder
+hook as `untrusted`, selecting `python` on Windows and `python3` on Linux.
+A synthetic builder `SubagentStop` event with `STATUS: READY` exited 2
+with the check failure and wrote no verdict. After `job advance <id> gate`,
+the authoritative `gate <id> --runtime codex` exited 1 and recorded
+`GATE: FAIL` and the failing commit in `round-1/checks.md`. `codex execpolicy
+check` returned `prompt` without invoking the helper. The synthetic event
+exercised the script directly. Client delivery of the continuation remains
+open.
+
+An interactive Windows CLI 0.174.0 trial used a marker-only helper at the
+production-read command path. Automatic approval review rejected a terminal
+keypress because it could have accepted an unseen approval prompt. The test
+session exited with no marker. Interactive denial and the job's resulting
+state remain open.
+
 ## Cross-runtime takeover fixtures · #128
 
 `python3 tests/test_runtimes.py` exercises Claude → Codex and Codex → Claude
@@ -178,7 +245,23 @@ history on takeover. A subsequent queue sweep from Claude can record its
 external merge while preserving Codex as the job's last runtime. These are
 fixture runs. A real agent-driven handoff in each direction remains pending.
 
-## Remaining operator checks
+## Acceptance checklist
+
+| Issue | Verified evidence | Open operator checks |
+| --- | --- | --- |
+| [#125](https://github.com/sgvirtzman-ux/opal/issues/125) · Foundation | Role generation, routing, preflight and compatibility fixtures. Fresh CLI skill discovery on Windows and WSL. | Run the finished skill through a GitHub merge on Windows PowerShell CLI, Windows desktop and Linux or macOS CLI. Demonstrate a two-job drain with mid-run status and steering, or document and escalate a confirmed stall. |
+| [#126](https://github.com/sgvirtzman-ux/opal/issues/126) · Scheduling and recovery | Bounded dispatch, advisory reviews, retries and stage recovery exercised through the job commands. | Run three live jobs with a thread cap below the reviewer count. Restart during build, partial review and approval. Capture dispatch, watcher replacement, gates and unique tracker and PR side effects. |
+| [#127](https://github.com/sgvirtzman-ux/opal/issues/127) · Controls | Hook discovery, direct hook and gate failure, rule matching, guarded transitions and human-handoff host fixtures. | Observe trusted hook continuation and untrusted fallback in live Windows and POSIX sessions. Capture interactive denial with the inert helper. |
+| [#128](https://github.com/sgvirtzman-ux/opal/issues/128) · Runtime takeovers | Lease, both directions, partial review reuse, legacy state, gate and runtime attribution fixtures. | Finish a real job in each direction and record fresh thread identities, resolved models, retained reviews, both gates and tracker and PR side effects. |
+| [#129](https://github.com/sgvirtzman-ux/opal/issues/129) · Usage | Usage fixtures and three saved jobs with aggregate tokens matching the Codex child-thread totals. | Complete. |
+| [#130](https://github.com/sgvirtzman-ux/opal/issues/130) · Parity and docs | Windows and WSL local install and upgrade, three live comparison pairs, scripted parity matrix, and Windows browser smoke tests. | Finish the still-scripted matrix cases with actual agents, including independent builder, UX and UI browser evidence on the changed page. Record the operator's assessment of the comparison. |
+
+The live scheduling, control and takeover checks are tracked in
+[#188](https://github.com/sgvirtzman-ux/opal/issues/188). Use local fixtures
+for checks that do not need hosted behavior. Any new hosted test issues or
+PRs require operator authorization and use the disposable test repository.
+
+## Recording remaining live runs
 
 Use disposable, equivalent issues on two independent copies of the same
 base revision. Run `/factory run <issue>` in Claude Code and `$factory run
@@ -186,13 +269,3 @@ base revision. Run `/factory run <issue>` in Claude Code and `$factory run
 Collect the version and surface, branch head, ticket and PR links, commands,
 job artifacts, findings by reviewer, rounds, interventions and API-equivalent
 estimate for each pair. The operator judges the three comparisons directly.
-
-- Verify fresh installs and GitHub merges on Windows CLI and desktop and on macOS or Linux
-  CLI. Exercise the two-job loop with status and steering, three jobs under a
-  small thread cap, and restarts during build, review and approval.
-- Check both directions of a live runtime handoff. Exercise hook trust,
-  failing checks and declined database approval without accessing production.
-- Compare one Codex job's agent-only token count to the same set of threads
-  in Codex. Include retries and cached input once. Record the report and
-  relative difference against the agreed 5% tolerance. Treat missing usage
-  or a zero denominator as unverifiable.
