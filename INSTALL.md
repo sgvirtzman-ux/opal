@@ -8,6 +8,11 @@ The source is the folder the user pointed you at. On GitHub, read files from
 `https://raw.githubusercontent.com/sgvirtzman-ux/opal/main/<path>`;
 the files step 1 copies come from one resolved commit instead.
 
+Select **Claude Code**, **Codex CLI or desktop**, or **both** from the user's
+request. Keep existing runtimes on update. For Codex use the instructions
+below wherever later steps assume Claude. A Codex-only install never runs
+`claude` or writes Claude settings.
+
 First, look at the folder you're in. If the factory is already installed
 there (`.claude/skills/factory/SKILL.md` or `factory/bin/job` exists), this is
 an update: skip the steps below and follow **Updating an install** at the end.
@@ -17,6 +22,86 @@ that repo: follow the steps as written. If it isn't, and it holds several git
 clones side by side, it's a **workspace**: one factory builds in all of those
 repos, picking the repo per job. Confirm with the user, then follow the same
 steps with the changes in **Workspace install** at the end.
+
+## Codex installation and updates
+
+**Fresh installation.** Follow steps 0–4 from the folder containing the
+project or the sibling clones. Keep all ten `.claude/agents/*.md` sources,
+even for Codex alone. Only copy `.claude/skills/factory/SKILL.md` when
+installing Claude Code. Use `AGENTS.md` for project instructions. In a
+workspace put the skill, profiles, hooks, rules, config, jobs and checks at
+the workspace root. Keep each repo's checks in `factory/checks/<repo>.sh`.
+
+**Adding Codex or updating both.** First follow the checks in
+[Updating an install](#updating-an-install). Use its replace and merge
+procedure once, with one reference commit for both runtimes. Review any
+local edits to generated TOML before regeneration and transfer intended
+role changes to the corresponding Markdown sources. Preserve customized
+reviewers, checks, `agent_models`, routing, prices, permissions, credentials,
+`factory/jobs/` and `.worktrees/`. Merge missing `runtimes.codex.tiers` and GPT
+price entries by key. Leave an existing Claude-only install Claude-only
+unless adding Codex was requested.
+
+**Additional files for Codex.** From the same commit copy
+`.agents/skills/factory/SKILL.md`, `factory/docs/codex-controls.md` and
+`factory/docs/parity.md`.
+Merge the builder registration in `.codex/hooks.json` and command rules
+in `.codex/rules/factory.rules` once, keeping unrelated entries. Review
+[controls and credentials](factory/docs/codex-controls.md) before trusting
+anything. Provide Jira or Linear credentials via an approved private
+environment, never through chat, committed files or command arguments.
+In Codex-only installations skip Claude settings and permissions. Require exact operator
+approval for every live read in Codex, even if a project allows development
+reads elsewhere. Skip live verification queries without that approval.
+
+**Generate and verify.** After tailoring the role bodies, run these commands
+from the installation root. The example uses PowerShell 7 and a thread cap
+of three. Replace `3` with the effective number of child threads available.
+On macOS or Linux use `cd` and `python3`. The script files in `factory/bin/`
+can also run directly there after step 1.
+
+```powershell
+Set-Location -LiteralPath 'C:\Projects\Example Workspace'
+python factory/lib/roles.py
+python factory/lib/roles.py --check
+python factory/bin/job preflight --runtime codex --threads 3
+python factory/bin/job check-tracker --runtime codex
+python factory/bin/job queue --peek --runtime codex
+```
+
+On Windows `py` works in place of `python` if the hook uses the same
+launcher. Invoke `job`, `gate` and `route` via Python with `--runtime codex`.
+Use Git for Windows Bash for `checks.sh`. Run the Bash examples in this guide
+in Git Bash. Quote paths, use UTF-8 without BOM, and keep LF endings for
+`factory/bin/*`, `*.sh` and `.codex/agents/*.toml` with `text eol=lf` entries
+in `.gitattributes` even in CRLF checkouts. Keep scripts executable in git.
+Allow scoped writes to the jobs and worktree folders and each repo's Git
+metadata, including the common `.git/worktrees`, refs, index and objects.
+If creating a worktree fails, inspect `git rev-parse --git-common-dir` in
+that clone and request the missing permission. Keep the sandbox enabled.
+
+Commit the ten generated `.codex/agents/*.toml` files alongside their sources
+in single-repo installs. Never set model or effort in those profiles. Check
+the session offers the mapped models and efforts. If a model is unavailable,
+stop and correct the map with the operator. Verify project trust in the
+installation root, restart Codex there and review the builder hook via
+`/hooks` after every hook change. Confirm the skill and roles appear before
+running `$factory run <issue>` in chat. A failed preflight needs a fix before
+running jobs. A thread-cap warning calls for bounded batches. See
+[validation coverage](factory/docs/parity.md) for the scope of the Windows
+CLI 0.174.0 checks and Ubuntu/WSL Python 3.10.6 fixtures.
+
+**Dashboard in the background.** Run from the root and retain the process
+handle. For example in PowerShell use
+`$board = Start-Process -FilePath python -ArgumentList 'factory/bin/dashboard','--port','8000' -WindowStyle Hidden -PassThru`.
+In Bash run `python3 factory/bin/dashboard --port 8000 &` followed by
+`board=$!` in the same shell. Check `http://127.0.0.1:8000/dashboard.html`.
+The launcher exits if an Opal board already answers. Confirm it shows the
+right project. If another project or service owns the port, retry on a free
+port and adjust `dashboard_port`. Never kill the listener to free a port.
+On cleanup use `if (-not $board.HasExited) { $board.Kill() }` or
+`kill "$board"` only after confirming the same child is still running
+(`jobs -l` in Bash). Leave pre-existing servers alone.
 
 ## 0. Choose the tracker and the code host, and check the project
 
@@ -59,8 +144,9 @@ Stop and tell the user if any of these fail:
 - Its default branch exists on `origin` (`git ls-remote --heads origin <branch>`).
 - With GitHub PRs or GitHub Issues: `gh auth status` shows a user who can push
   to the repo and manage its labels. In git mode with Jira or Linear, `gh`
-  isn't needed.
-- `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
+  isn't needed for Claude alone. Codex preflight requires `gh` on PATH
+  in all modes.
+- When installing Claude Code, `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
   If `config.json` sets an `effort` for any agent, it must be 2.1.329 or
   later: older versions can ignore the effort a named agent is spawned with.
 - Python 3.10 or later is on PATH as `python3`, `python` or `py` (Windows
@@ -139,6 +225,11 @@ factory/lib/codehost.py
 factory/lib/workspace.py
 factory/lib/shell.py
 factory/lib/deliverables.py
+factory/lib/roles.py
+factory/lib/runtimes.py
+factory/lib/preflight.py
+factory/lib/slots.py
+factory/lib/codex_usage.py
 factory/dashboard.html
 factory/floor.html
 factory/floor/tables.js
@@ -806,6 +897,9 @@ missing later, the factory warns on the job rather than creating it.
 
 ## 3. Verify
 
+For Codex, also complete **Generate and verify** above. For Codex-only
+installs use its queue and tracker commands in step 2 below.
+
 1. `factory/checks.sh` passes the way the gate will run it: in a fresh,
    detached worktree of `origin/<base_branch>`, not in the user's checkout.
    Their checkout may be on another branch or hold uncommitted work; never
@@ -866,8 +960,8 @@ so the install must be on that branch there before the first run.
 
 Then tell the user, in a few lines:
 
-- Label one or two small issues `factory`, then run `/factory run` in Claude
-  Code from the project root.
+- Label one or two small issues `factory`, then run `$factory run` in Codex
+  or `/factory run` in Claude Code from the project root.
 - On Jira: label a ticket `factory` once it's in `ready_status`. The factory
   moves it to `start_status` when it starts and to `merged_status` when its
   work merges, with a comment saying how. If the workflow refuses a move, the
@@ -878,8 +972,8 @@ Then tell the user, in a few lines:
   factory moves it the same way (to `start_status`, then `merged_status`), and
   posts each comment in Markdown under a `### Factory` heading. Any member of
   the team can add the label, so it gates only as well as team membership does.
-- On GitHub, every job ends as a PR. The approver merges what it approves;
-  the rest wait labeled `factory:needs-human`. Approve one by merging it, or
+- On GitHub, code jobs end as PRs. The factory merges approved code and
+  labels escalated jobs `factory:needs-human`. Approve one by merging it, or
   tell the factory what to change with `/factory <anything>`.
 - In git mode, every approved job ends as a branch labeled
   `factory:ready-for-pr` on the issue. Open a PR from it and merge it as
@@ -951,7 +1045,7 @@ branches or touch uncommitted work in any clone.
   extra. On Linear, create a `factory:<repo>` label for each repo too: Linear
   won't apply a label that doesn't exist, and `check-tracker` names any missing. Don't use per-repo queue labels: one factory takes every `factory`
   issue and places it.
-- **Jira credentials** (and Linear's `LINEAR_API_KEY`) go in the workspace's `.claude/settings.local.json`.
+- **Claude Code Jira credentials** (and Linear's `LINEAR_API_KEY`) go in the workspace's `.claude/settings.local.json`.
 - **safe-sqlcmd** goes in the workspace's `tools/safe-sqlcmd/`. Agents run
   from a worktree in `.worktrees/<repo>/<job-number>`, where the relative path
   doesn't reach it, so use the script's absolute path in the command form,
@@ -983,7 +1077,7 @@ rather than weaken a check. `factory/bin/job check-tracker` checks every repo
 3.5.
 
 **4. Hand over.** There's nothing to commit or push. Tell the user to start
-Claude Code in the workspace folder and run `/factory` there; that the factory
+Codex with `$factory run` or Claude Code with `/factory` in the workspace folder; that the factory
 picks the repo per issue, and a `factory:<repo>` label fixes it; and that a
 job builds in one repo, so an issue that spans repos is cut down to its main
 repo, and the factory files a ticket for each other repo, each its own job.
@@ -1008,6 +1102,12 @@ be clean. Stay on the current branch, and never touch `factory/jobs/` or
 `.worktrees/`. The update check at the start of a `/factory run`, before any
 job has started, doesn't count as a running session: when the user says yes
 there, the update can go ahead.
+
+For a Codex install, include the [Codex steps](#codex-installation-and-updates).
+Replace only installed or requested skills. Merge hooks and rules, regenerate
+profiles after merging role sources, and repeat preflight before handover.
+Preserve custom model prices and add missing rates. Only apply Claude-specific
+instructions when Claude is installed.
 
 **1. Replace** the files step 1 copies unchanged with the reference's
 current version. Resolve the reference's commit once first, as in step 1
@@ -1043,8 +1143,8 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
   rename it to `review_routing` and keep its values before adding missing
   keys: that keeps the project's reviewer choices, instead of a default
   `review_routing` beside an unused `routing`. Add any key the reference has that this file lacks, with
-  the reference's value. Merge `prices_usd_per_mtok`: take the reference's
-  prices and keep any model this file prices that the reference doesn't. For
+  the reference's value. Merge `prices_usd_per_mtok` by model, adding new prices and confirming
+  any changes to existing rates. For
   `review_routing`, `surface_reviewers`, `concurrency` and `max_rounds`, when the
   local value differs from the reference's, show both side by side and ask
   which to keep: the reference's defaults may have moved, or the user may

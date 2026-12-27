@@ -24,7 +24,12 @@ data; never committed), or both: intake.md's `DELIVERABLE:` line, and
 factory/lib/deliverables.py. Files go on the ticket at handoff, and the
 factory never merges a job that has them: a person has to run them.
 
-Usage:
+Usage (add --runtime codex to every command in Codex, default claude):
+  job preflight [--threads N]   verify installed Codex roles, tiers, tools and capacity
+  job resume <id>               explicitly take over a job from persisted artifacts
+  job identify <id> <role>      record this stage's agent and print the exact header
+  job plan --threads N [--after <id>] [--live <id>:<role>]... <id>...
+                                 report the next bounded wave, one job and role per line
   job queue                      what /factory run should do with each labeled issue
   job queue --startable          the same sweep, printing only a `moved` row for each job it moved,
                                  then the `new` rows and the `resume` rows (a reply, a parked job whose
@@ -189,11 +194,17 @@ CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
 
 sys.path.insert(0, str(FACTORY / "lib"))
 import codehost as codehosts  # noqa: E402
+import codex_usage  # noqa: E402
 import deliverables  # noqa: E402
+import preflight  # noqa: E402
+import roles  # noqa: E402
+import runtimes  # noqa: E402
+import slots  # noqa: E402
 import shell  # noqa: E402
 import tracker as trackers  # noqa: E402
 import workspace  # noqa: E402
 
+RUNTIME = "claude"
 LABELS = trackers.labels(CONFIG)
 
 TRANSITIONS = {
@@ -413,12 +424,17 @@ LEASE_GUARDED = {"create", "advance", "merge", "feedback", "approve-spec"}
 
 
 def session_id():
-    """This Claude Code session's id, the same in its subagents; empty in a person's terminal."""
+    """The parent owns the lease. A Codex child has its own thread, never the parent's lease."""
+    if RUNTIME == "codex":
+        sid = os.environ.get("CODEX_THREAD_ID", "").strip()
+        return f"codex:{sid}" if sid else ""
     return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
 
 
 def require_session():
     sid = session_id()
+    if RUNTIME == "codex":
+        require(sid, "CODEX_THREAD_ID isn't set: take and release the lease from the Codex parent session")
     require(sid, "CLAUDE_CODE_SESSION_ID isn't set: the lease belongs to a Claude Code session, so take, watcher and "
                  "release only work in one")
     return sid
@@ -948,7 +964,14 @@ def park_at_boundary(job):
     return True
 
 
-def resolve(arg):
+def resolve(arg, *, takeover=False):
+    job = resolve_any(arg)
+    if not takeover:
+        runtimes.check(job, RUNTIME)
+    return job
+
+
+def resolve_any(arg):
     if (job_dir(arg) / "job.json").exists():
         return load(arg)
     issue_id = tracker().parse_id(arg)
@@ -1307,9 +1330,16 @@ def sync(job):
                 m = re.fullmatch(r"VERDICT:\s*(PASS|CHANGES)", line or "")
                 job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
         queue_events(job, old_gate, old_reviews)
+    runtimes_used = {job.get("runtime", "claude")} | {s["runtime"] for s in job.get("stages", [])}
     try:
-        job["cost_usd"], job["tokens"] = usage(job)
+        if "codex" in runtimes_used:
+            claude = usage(job) if "claude" in runtimes_used else None
+            codex_usage.update(job, d, CONFIG.get("prices_usd_per_mtok", {}), claude)
+        else:
+            job["cost_usd"], job["tokens"] = usage(job)
     except Exception as e:  # an estimate never blocks a state change: the job keeps the figures it has
+        if "codex" in runtimes_used:
+            job["usage_status"] = "partial" if job.get("tokens") else "unavailable"
         print(f"job: warning: {job['id']}: cost estimate failed, cost_usd and tokens not updated: "
               f"{type(e).__name__}: {' '.join(str(e).split())}", file=sys.stderr)
     return job
@@ -2189,7 +2219,14 @@ def finish(job, stage):
             tracker().comment(track(job), body)
         tracker().add_label(track(job), LABELS["needs_human"])
 
+    # Parking pauses the current stage. The event log already records the pause.
+    # Restoring it under the same runtime must leave dispatch history untouched.
+    restore = job["stage"] == "parked" and stage == job["parked"]["stage"]
+    if "stages" not in job and stage != "parked" and not restore:
+        runtimes.record(job, "claude")
     job["stage"] = stage
+    if stage != "parked" and not (restore and (job.get("stages") or [job])[-1]["stage"] == stage):
+        runtimes.record(job, RUNTIME)
     if stage != "parked":
         job.pop("parked", None)
     if stage in TERMINAL:
@@ -2371,6 +2408,9 @@ def cmd_create(arg):
         "intake": None, "agents": None, "gate": None, "reviews": {},
         "cost_usd": 0.0, "tokens": 0, "started": now(), "ended": None,
     }
+    runtimes.record(job, RUNTIME)
+    if RUNTIME == "codex":
+        job.update(cost_usd=None, tokens=None, usage_status="unavailable")
     if last:
         # The reopen this job is for, so it isn't taken for a newer one later.
         job["reopened"] = issue["reopened"]
@@ -2850,7 +2890,7 @@ def cmd_merge(job):
         job["merge_sync"] = {"round": job["round"], "gated": gated, "head": expected}
         save(job)
     # Through this Python: Windows can't run a script by its #! line.
-    gate = subprocess.run([sys.executable, str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    gate = subprocess.run([sys.executable, str(BIN / "gate"), job["id"], "--merge", "--runtime", RUNTIME], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if gate.returncode == 3:  # GATE: BUSY: another checks run holds the worktree; the gate wrote nothing
         print(f"{job['id']}: merging: the merge gate is busy (another checks run holds the worktree); "
               f"run factory/bin/job merge {job['id']} again")
@@ -2995,7 +3035,8 @@ def cmd_reject(job, text):
 def cmd_agents(job, spec):
     if job["stage"] != "intake" or (job["intake"] or {}).get("decision") != "ACCEPT":
         die(f"{job['id']}: route only an intake job that intake ACCEPTed")
-    job["agents"] = json.loads(spec)
+    job["review_tiers"] = json.loads(spec)
+    job["agents"] = runtimes.bind(CONFIG, job["review_tiers"], RUNTIME)
     save(job)
 
 
@@ -3016,7 +3057,7 @@ def cmd_header(job):
 
 
 AGENT_MODELS = ("intake", "spec-writer", "builder", "approver")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = runtimes.CLAUDE_EFFORTS
 
 
 def agent_model_entry(key, value):
@@ -3048,6 +3089,9 @@ def agent_setting(agent):
     """What config.json agent_models sets for one of the four pipeline agents: {"model"?, "effort"?}.
 
     Checks the whole section on every call, and warns about keys that aren't one of the four."""
+    if RUNTIME == "codex":
+        fields, _ = roles.source(ROOT, agent)
+        return runtimes.codex(CONFIG, fields.get("model"))
     if "agent_models" not in CONFIG:
         return {}
     models = CONFIG["agent_models"]
@@ -3060,6 +3104,64 @@ def agent_setting(agent):
                   "and approver are set there (reviewers' models come from review_routing and surface_reviewers)",
                   file=sys.stderr)
     return entries.get(agent, {})
+
+
+def cmd_resume(job):
+    """Reroute the same lenses. No host operation, stage change, or reuse of live agents."""
+    require(job["stage"] not in TERMINAL, f"{job['id']} is already {job['stage']}")
+    if not job.get("stages"):
+        runtimes.record(job, "claude")
+    if job["agents"]:
+        route = job.setdefault("review_tiers", job["agents"])  # pre-runtime jobs used Claude aliases
+        job["agents"] = runtimes.bind(CONFIG, route, RUNTIME)
+    current = job["stages"][-1]
+    if current["runtime"] != RUNTIME:
+        runtimes.record(job, RUNTIME)
+    save(sync(job))
+    print(f"{job['id']}: {RUNTIME} {job['stage']} round {job['round']}; "
+          f"pending: {', '.join(slots.pending(job)) or '-'}")
+
+
+def cmd_identify(job, role):
+    """Called by the Codex agent itself or Claude's parent immediately before dispatch."""
+    require(role in slots.pending(job), f"{job['id']}: {role} not pending in {job['stage']}")
+    if role.startswith("reviewer-"):
+        name = role.removeprefix("reviewer-")
+        settings = {"model": job["agents"]["reviewers"][name],
+                    "effort": job["agents"].get("effort", {}).get(name)}
+    else:
+        settings = agent_setting(role)
+        if "model" not in settings:
+            fields, _ = roles.source(ROOT, role)
+            settings["model"] = fields.get("model")
+        settings.setdefault("effort", None)
+    if not job.get("stages"):
+        runtimes.record(job, RUNTIME)
+    job["stages"][-1]["agents"][role] = settings
+    if RUNTIME == "codex":
+        sid = require_session().removeprefix("codex:")
+        sessions = job.setdefault("codex_sessions", {})
+        require(sessions.setdefault(sid, role) == role, "each role needs a separate Codex thread")
+    save(job)
+    cmd_header(job)
+
+
+def cmd_plan(args):
+    import argparse
+    parser = argparse.ArgumentParser(prog="job plan")
+    parser.add_argument("--threads")
+    parser.add_argument("--after")
+    parser.add_argument("--live", action="append", default=[])
+    parser.add_argument("ids", nargs="+")
+    opts = parser.parse_args(args)
+    live = []
+    for value in opts.live:
+        jid, sep, role = value.partition(":")
+        require(sep and jid and role, "--live expects <id>:<role>")
+        live.append((jid, role))
+    jobs = [sync(resolve(jid)) for jid in opts.ids]
+    for jid, role in slots.plan(jobs, CONCURRENCY, slots.capacity(ROOT, opts.threads), live, opts.after):
+        print(jid, role)
 
 
 def cmd_model(agent):
@@ -3124,37 +3226,72 @@ def elapsed(job):
     return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
 
 
+def spend(cost, tokens, status):
+    if status == "unavailable" or (status == "partial" and not cost and not tokens):
+        return "unavailable"
+    count = f"{short_tokens(tokens)} tokens / " if tokens is not None else ""
+    money = "unavailable" if cost is None or (status == "partial" and not cost) else (
+        "<$0.01" if 0 < cost < .005 else f"${cost:.2f}")
+    return count + money + (" (partial)" if status == "partial" else "")
+
+
+def runtime_history(job):
+    stages = job.get("stages") or [job]
+    if len({s.get("runtime", "claude") for s in stages}) == 1:
+        return stages[0].get("runtime", "claude")
+    return ", ".join(f"{s['stage']}{s['round'] or ''}={s['runtime']}" for s in stages)
+
+
 def cmd_summary(args):
-    jobs = [resolve(a) for a in args] if args else all_jobs()
+    jobs = [resolve_any(a) for a in args] if args else all_jobs()
     multi = ws().multi
-    rows = [("job", "issue") + (("repo",) if multi else ()) + ("stage", "round", "pr", "cost", "time")]
+    rows = [("job", "issue") + (("repo",) if multi else ()) + ("stage", "round", "pr", "runtime", "cost", "time")]
     for j in jobs:
         sync(j)  # for display only; the orchestrator owns the saved state
         # A job from before the count was recorded has no tokens when its estimate fails: show the cost alone.
-        tokens = f"{short_tokens(j['tokens'])} tokens / " if "tokens" in j else ""
         rows.append((j["id"], issue_ref(j)) + ((j.get("repo") or "-",) if multi else ())
                     + (j["stage"], str(j["round"]), f"#{j['pr']}" if j["pr"] else
                        "files" if deliverables.kind(j) == "files" else "-",
-                       f"{tokens}${j['cost_usd']:.2f}", elapsed(j)))
+                       runtime_history(j), spend(j["cost_usd"], j.get("tokens"), j.get("usage_status")), elapsed(j)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
-    print(f"total {short_tokens(sum(j.get('tokens', 0) for j in jobs))} tokens / ${sum(j['cost_usd'] for j in jobs):.2f} "
-          "(API-equivalent, factory agents only)")
+    costs = [j["cost_usd"] for j in jobs if j["cost_usd"] is not None]
+    tokens = sum(j.get("tokens") or 0 for j in jobs)
+    partial = any(j.get("usage_status") in ("unavailable", "partial") for j in jobs)
+    total = spend(sum(costs) if costs or not jobs else None, tokens, "partial" if partial else None)
+    print(f"total {total} (API-equivalent, factory agents only)")
 
 
 def main(argv):
+    global RUNTIME
+    try:
+        RUNTIME, argv = runtimes.parse(argv)
+    except ValueError as e:
+        die(str(e))
     if not argv or argv[0] in {"-h", "--help"}:
         print(__doc__.strip())
         return
     cmd, args = argv[0], argv[1:]
     try:
-        if cmd in LEASE_GUARDED:
+        if cmd == "preflight" and (not args or (len(args) == 2 and args[0] == "--threads")):
+            require(RUNTIME == "codex", "use preflight --runtime codex")
+            preflight.check(ROOT, CONFIG, args[1] if args else None)
+            for role in AGENT_MODELS:
+                agent_setting(role)
+            return
+        if cmd in LEASE_GUARDED or cmd in {"resume", "agents"}:
             require_lease_not_elsewhere()
         # `lease` and `watch` see to the heartbeat themselves; --peek changes nothing.
         if cmd not in {"lease", "watch"} and [cmd, *args] != ["queue", "--peek"]:
             heartbeat()
-        if cmd == "queue" and args in ([], ["--startable"], ["--peek"], ["--park"]):
+        if cmd == "resume" and len(args) == 1:
+            cmd_resume(resolve(args[0], takeover=True))
+        elif cmd == "identify" and len(args) == 2:
+            cmd_identify(resolve(args[0]), args[1])
+        elif cmd == "plan":
+            cmd_plan(args)
+        elif cmd == "queue" and args in ([], ["--startable"], ["--peek"], ["--park"]):
             cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"], park_withdrawn=args == ["--park"])
         elif cmd == "watch" and (args in ([], ["--idle"]) or args[-2:-1] == ["--ignore"]
                                  and args[:-2] in ([], ["--idle"])):
@@ -3213,7 +3350,8 @@ def main(argv):
             cmd_check_tracker()
         else:
             die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
-    except (Refused, trackers.TrackerError, codehosts.HostError, workspace.WorkspaceError, shell.ShellError) as e:
+    except (Refused, ValueError, OSError, trackers.TrackerError, codehosts.HostError, workspace.WorkspaceError,
+            shell.ShellError) as e:
         die(str(e))
 
 

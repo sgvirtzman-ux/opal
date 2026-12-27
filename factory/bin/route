@@ -9,7 +9,7 @@ exit 1
 '''
 __doc__ = """Map intake's risk and surfaces to the job's agent set.
 
-Usage: route <job-id>
+Usage: route <job-id> [--runtime claude|codex]
 
 Reads `risk`, `surfaces` and `deliverable` from intake.md (through job.json),
 looks them up in config.json's `review_routing` and `surface_reviewers` tables, and
@@ -40,7 +40,8 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 
 FACTORY = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+sys.path.insert(0, str(FACTORY / "lib"))
+import runtimes  # noqa: E402
 
 
 def die(msg):
@@ -79,12 +80,15 @@ def table(section):
 
 
 def main(argv):
+    global EFFORTS
+    runtime, argv = runtimes.parse(argv)
+    EFFORTS = runtimes.CODEX_EFFORTS if runtime == "codex" else runtimes.CLAUDE_EFFORTS
     if len(argv) != 1:
         die("usage: route <job-id>")
     job_id = argv[0]
     job_bin = str(FACTORY / "bin" / "job")
     # Through this Python: Windows can't run a script by its #! line.
-    res = subprocess.run([sys.executable, job_bin, "sync", job_id, "--local"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    res = subprocess.run([sys.executable, job_bin, "sync", job_id, "--local", "--runtime", runtime], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(res.stderr.strip())
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text(encoding="utf-8"))
@@ -112,7 +116,9 @@ def main(argv):
     effort = {r: e for r, (_, e) in routed.items() if e}
     if effort:
         agents["effort"] = effort
-    res = subprocess.run([sys.executable, job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    bound = runtimes.bind(CONFIG, agents, runtime)
+    reviewers, effort = bound["reviewers"], bound.get("effort", {})
+    res = subprocess.run([sys.executable, job_bin, "agents", job_id, json.dumps(agents), "--runtime", runtime], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(res.stderr.strip())
     print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" + (f" ({effort[k]} effort)" if k in effort else "")
@@ -120,4 +126,7 @@ def main(argv):
                                                for k, v in reviewers.items()))
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except ValueError as error:
+        die(str(error))

@@ -1,0 +1,38 @@
+# Exact argument prefixes for the documented helper invocations. Keep any custom
+# launcher in sync here. A match requires a fresh decision even outside prod.
+shells = ["powershell", "powershell.exe", "pwsh", "pwsh.exe"]
+helper = ["tools/safe-sqlcmd/safe-sqlcmd.ps1", "./tools/safe-sqlcmd/safe-sqlcmd.ps1", ".\\tools\\safe-sqlcmd\\safe-sqlcmd.ps1", "tools\\safe-sqlcmd\\safe-sqlcmd.ps1"]
+reason = "Live reads require operator approval of the exact SQL, environment and target. Ticket feedback grants none."
+
+prefix_rule(
+    pattern = [shells, "-NoProfile", "-File", helper],
+    decision = "prompt",
+    justification = reason,
+    match = ["pwsh -NoProfile -File tools/safe-sqlcmd/safe-sqlcmd.ps1 -Environment prod"],
+)
+prefix_rule(
+    pattern = [shells, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper],
+    decision = "prompt",
+    justification = reason,
+    match = ["powershell -NoProfile -ExecutionPolicy Bypass -File tools/safe-sqlcmd/safe-sqlcmd.ps1 -Environment prod"],
+)
+prefix_rule(pattern = [shells, "-File", helper], decision = "prompt", justification = reason)
+prefix_rule(pattern = [helper], decision = "prompt", justification = reason)
+
+# Opal calls git and gh inside its guarded scripts. A direct shell invocation
+# doesn't pass through those guards. Keep these decisions scoped to this project.
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "forbidden",
+    justification = "Only factory/bin/job merge may submit a factory PR.",
+)
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f", "--mirror", "--delete", "--force-with-lease"]],
+    decision = "forbidden",
+    justification = "Push only the job branch without rewriting history. Opal handles cleanup.",
+)
+prefix_rule(
+    pattern = ["git", "push", "origin", ["main", "master", "HEAD:main", "HEAD:master"]],
+    decision = "forbidden",
+    justification = "Push only the job branch. The factory handles merge or human handoff.",
+)

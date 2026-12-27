@@ -3,11 +3,11 @@
   <img src="docs/assets/opal-logo-on-light.svg" alt="Opal" height="64">
 </picture>
 
-# Software Factory for Claude Code
+# Software Factory for Codex and Claude Code
 
 A software factory that works through your issues, in GitHub Issues, Jira
 Cloud or Linear, on code hosted anywhere git runs. Label an issue `factory`, run
-`/factory run`, and agents decide whether it's worth building, write a spec,
+`$factory run` in Codex or `/factory run` in Claude Code, and agents decide whether it's worth building, write a spec,
 build it, test it with your own checks, and review it. On GitHub the approver
 opens and merges the pull request when it's sure and hands you the rest. On
 any other host (Azure DevOps, GitLab, Bitbucket) it hands your team a
@@ -15,10 +15,11 @@ finished, reviewed branch to open a PR from, and notices when you merge it.
 
 ## Install
 
-Open Claude Code in your project and paste:
+Open Codex CLI, Codex desktop or Claude Code in your project and paste
+this request after choosing the runtimes you want.
 
 ```text
-Install this software factory in this project from the reference repository:
+Install this software factory for Codex and Claude Code from the reference below.
 
 https://github.com/sgvirtzman-ux/opal/tree/main
 ```
@@ -29,15 +30,18 @@ code live (one repo, or a folder of several clones), copies the skill, agents, s
 commands, tailors the reviewers to your stack, creates the labels, and checks
 that `checks.sh` passes on `main`.
 
-You need Claude Code 2.1.257 or later, `python3` 3.10 or later, and a git
-remote you can push to. For GitHub PRs or GitHub Issues you also need an
+Use Python 3.10+, git and a remote you can push to. Codex needs a trusted
+project, subagents and `gh` on PATH. Follow [Codex setup](INSTALL.md#codex-installation-and-updates)
+for native Windows, macOS and Linux. A Codex-only install uses the Markdown
+role sources without requiring the Claude executable. Claude Code needs
+2.1.257 or later. For GitHub PRs or GitHub Issues you also need an
 authenticated [`gh`](https://cli.github.com/); for Jira, an Atlassian API
 token; for Linear, a personal API key. If your project has pages, the builder and the UX and UI reviewers also
 need the `agent-browser` CLI to look at them.
 
 ### Updating
 
-To move an existing install to the latest version, open Claude Code where you
+To move an existing install to the latest version, open either runtime where you
 installed it (the project, or the workspace folder) and paste:
 
 ```text
@@ -103,11 +107,24 @@ a reopen doesn't restart it. A reopened ticket the factory never worked on
 stays with its owner: labeled `factory`, it gets a new ticket, linked to it,
 that the factory works from instead.
 
-One Claude Code session orchestrates every job, `concurrency` at a time
+One session orchestrates every job, `concurrency` at a time
 (default 3). Each job gets its own git worktree and branch. All state lives in
 `factory/jobs/`, so if the session dies, `/factory run` picks every job back up.
 
 ## Commands
+
+In **Codex CLI and desktop**, select the factory skill with `$factory` in chat.
+Use `$factory run` to drain the queue, `$factory run 12` for one issue,
+`$factory status` for progress, `$factory feedback 12 add an empty-input test`
+to send work back, `$factory reject 12 superseded` to drop a waiting job, or
+`$factory stop` to stop the run. Use the same project root if switching
+runtimes. Stop the original session first and let it release the lease.
+The next run resumes persisted jobs, including partial review rounds.
+See the [parity matrix](factory/docs/parity.md) and
+[remaining limitations](DESIGN.md#remaining-limitations).
+
+In **Claude Code**, use the following slash commands. Examples below use
+Claude syntax unless otherwise indicated.
 
 ```
 /factory              same as /factory run
@@ -150,6 +167,10 @@ ticket never approve a spec; only your words to `/factory` do.
 ## What's in here
 
 ```
+.agents/skills/factory/SKILL.md  Codex orchestrator
+.codex/agents/*.toml             generated profiles for the ten roles
+.codex/hooks.json                builder stop check
+.codex/rules/factory.rules       project command rules
 .claude/
   skills/factory/SKILL.md     the orchestrator: queue, concurrency, the pipeline
   agents/
@@ -172,6 +193,11 @@ factory/
   bin/dashboard               serves dashboard.html on 127.0.0.1; /factory run starts it
   bin/update-check            is the reference newer than this install? /factory run asks first
   reference.json              the reference URL, branch and commit installed (the installer writes it)
+  lib/roles.py                generates and checks Codex profiles
+  lib/runtimes.py             resolves the tier map and tracks stage ownership
+  lib/preflight.py            checks the Codex installation
+  lib/slots.py                schedules bounded batches of agents
+  lib/codex_usage.py          reads local Codex usage records
   lib/tracker.py              GitHub Issues, Jira Cloud or Linear: the queue, comments, labels
   lib/codehost.py             GitHub PRs or plain git: how a job's change reaches main
   lib/workspace.py            one repo, or a workspace of several: where each job builds
@@ -190,10 +216,12 @@ DESIGN.md                     how it works and why
 ```
 
 [`DESIGN.md`](DESIGN.md) explains each decision. "routed" means the model comes
-from `factory/config.json`: `review_routing` picks the code and silent-failure
+from `factory/config.json`. Codex maps `fable` and `opus` to GPT-6.2 Astra
+at high effort and `sonnet` to GPT-6.2 Sol at medium effort by default.
+`review_routing` picks the code and silent-failure
 reviewers' per risk, and `surface_reviewers` picks the UX, UI, security and db
 reviewers'. The `fable` and `opus` shown for intake, spec-writer, builder and
-approver are their frontmatter defaults, which `agent_models` in
+approver are their Claude frontmatter defaults, which `agent_models` in
 `factory/config.json` can override. Any of these entries can also set the
 agent's effort level (`{"model": "opus", "effort": "high"}`), which needs
 Claude Code 2.1.329 or later. Reviewers in `advisory_reviewers` are on trial: they review every
@@ -292,6 +320,10 @@ pushes and syncing with `main` are plain git in both modes.
 
 ## Reading live data: safe-sqlcmd
 
+For Codex follow [controls and credentials](factory/docs/codex-controls.md).
+Require exact operator approval for every live read. Ticket feedback grants
+no approval. The Claude permission examples below apply to Claude Code only.
+
 `tools/safe-sqlcmd/safe-sqlcmd.ps1` is a PowerShell wrapper around `sqlcmd`
 for the read-only queries agents run once you approve them (or without asking,
 in environments `AGENTS.md` lists as open). It runs a `.sql` file against one
@@ -361,9 +393,12 @@ never got built, so its card is compact from the start; click it to read why.
 To see the example jobs, copy `examples/jobs/` to `factory/jobs/` first. They
 ended in October 2026, so set `done_hide_days` to `null` to see the finished ones.
 
-Cost is the API-equivalent price of each job's agents, read from Claude Code's
-transcripts. On a subscription plan it shows where the spend goes, not what
-you're billed. Each job also records its token count: the input, output and
+Cost estimates the API-equivalent price of a job's agents. Codex reads
+local rollout counters, including cached inputs. Missing telemetry or
+unknown rates can produce unavailable or partial estimates. Review
+`prices_usd_per_mtok` when changing models. For Claude Code, Opal reads
+agent transcripts. On a subscription plan it shows where the spend goes, not what
+you're billed. Each Claude job also records its token count: the input, output and
 cache-write tokens of its agents, every model counted even when it has no
 price. Cache reads are left out of the count, though they are priced in the
 cost. The pages and `job summary` show both, as `14.4k tokens / $1.23`.
@@ -491,9 +526,9 @@ They come from a test run on a small private calculator repo, with
 
 ## Cost and safety
 
-- It opens and merges real PRs and runs on your Claude plan. Start with
+- It opens and merges real PRs and uses your selected model account. Start with
   `concurrency: 1` and read every PR until you trust it.
-- Intake runs on Fable once per issue. Depending on your plan, Fable can bill
+- Claude intake runs on Fable once per issue. Depending on your plan, Fable can bill
   to usage credits rather than your plan's included usage.
 - Only issues labeled `factory` run. On GitHub, only people with triage or
   write access can add labels. On Jira, anyone who can edit an issue can, so
@@ -504,7 +539,7 @@ They come from a test run on a small private calculator repo, with
   you set `branch_format`) and never deploys. On GitHub it
   merges only through `gh pr merge`; in git mode it never merges at all.
 - Agents never write to a live database (one with real or shared data), and
-  never read one until you approve the exact queries, except read-only queries in environments your `AGENTS.md` lists
+  never read one until you approve the exact queries, except Claude read-only queries in environments your `AGENTS.md` lists
   as open, such as dev and test. Production and staging always need your
   approval. A job that needs that data stops and asks.
 

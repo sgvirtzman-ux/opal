@@ -138,6 +138,14 @@ and another session may take the lease over.
 
 ## Spawning agents
 
+Before dispatch (including follow-ups), run `factory/bin/job identify <id> <role>`
+for attribution. Use the role name, e.g. `builder`, not its live name. This also
+prints the exact job header. Stop on any error. On a new session, first run
+`factory/bin/job resume <id>` for each existing job you take up, including before
+operator actions on a waiting Codex job. This re-resolves the original tiers
+for Claude and preserves completed reviews. Never reuse an agent from another
+session. A missing or invalid review needs a fresh reviewer.
+
 Spawn every agent with the Agent tool, in the background, with
 `subagent_type` set to the agent's name. Pass `model` from `job.json`
 `agents` for the reviewers, every time: their frontmatter names none, so
@@ -629,7 +637,7 @@ that is reclaimed) is up to the environment it runs in.
 stopped. For a `resume` job, run its stage's step again: `intake` and `spec`
 respawn their agent; `build` spawns a new builder told it is resuming (it reads
 `build.md` and `git log` to see how far the last one got); `gate` runs the
-gate; `review` spawns only the reviewers whose `review-<r>.md` is missing in
+gate; `review` spawns only the reviewers whose `review-<r>.md` is missing or invalid in
 the current round; `approve` respawns the approver; `merging` runs
 `factory/bin/job merge <id>`. A `merging` job whose PR is submitted and
 waiting for GitHub to merge it shows as `wait`, not `resume`: leave it, the

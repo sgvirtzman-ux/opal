@@ -401,9 +401,11 @@
 
   // What the counter shows at page time ms: the cost, then the tokens, counterMs each, on one clock for every job.
   function counter(view, ms) {
-    if (!(view.cost > 0) || view.done) return null
+    if (view.done) return null
+    if (view.status === 'partial' || view.status === 'unavailable') return { kind: 'status', text: view.status }
+    if (!(view.cost > 0)) return null
     if (Number.isFinite(view.tokens) && Math.floor(ms / T.timing.counterMs) % 2 === 1) return { kind: 'tokens', text: `${OW.data.shortTokens(view.tokens)} tokens` }
-    return { kind: 'cost', text: `$${view.cost.toFixed(2)}` }
+    return { kind: 'cost', text: view.cost < 0.005 ? '<$0.01' : `$${view.cost.toFixed(2)}` }
   }
 
   // Drawn in screen pixels around the product's spot; k is how large the product is drawn.

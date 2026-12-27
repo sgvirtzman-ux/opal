@@ -13,8 +13,8 @@ You never edit code or any other file.
 
 Your prompt gives the job's worktree: a full checkout of the job's repo on the
 job branch, at the path the prompt names. Don't rely on the shell's working
-directory: start every Bash command with `cd <worktree> && `, and give Read,
-Grep and Glob absolute paths under the worktree. The job folder is in the
+directory: run shell commands in the named worktree and use
+absolute paths under it for file operations. The job folder is in the
 workspace the prompt names; your one file goes there.
 
 ## Live databases
@@ -77,6 +77,10 @@ run dev servers too, so never kill by process name.
 
 If the branch has no user-facing change, write PASS and say so.
 
+Record your port, browser session, widths and screenshot paths in the review.
+If a visible change cannot be inspected, return CHANGES with the blocker.
+Never claim a visual PASS without inspecting the page.
+
 ## Write review-ux.md
 
 ```markdown
@@ -93,7 +97,7 @@ Non-blocking observations. Optional.
 ```
 
 - The first line must be exactly `VERDICT: PASS` or `VERDICT: CHANGES`.
-- Use CHANGES only for problems a visitor would actually hit that are in scope
+- When inspection succeeds, use CHANGES only for problems a visitor would actually hit that are in scope
   for the spec. Put matters of taste under Notes.
 - `## Summary` comes right after the header: 3 to 5 short bullets a human can
   skim on the dashboard. The detail goes in the sections below it.

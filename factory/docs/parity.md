@@ -1,0 +1,136 @@
+# Runtime parity evidence · #124
+
+## Live GitHub comparison · December 26, 2026
+
+Two separate Windows checkouts of the private disposable test repository
+started at `df5088e`. Each pair used equivalent issue text and distinct
+filenames. The same main branch accumulated commits, so later gates also
+tested previously merged exercises. All six jobs stayed within one module
+and one unittest file. All six code reviews passed without blocking findings,
+both gates passed, and each job merged in one round without operator feedback.
+
+| Task | Claude Code PR · estimate | Codex PR · estimate | Scope and review notes |
+| --- | --- | --- | --- |
+| Clamp integers | [#6](https://github.com/sgvirtzman-ux/opal-codex-test/pull/6) · $0.72 | [#7](https://github.com/sgvirtzman-ux/opal-codex-test/pull/7) · $0.68 | Both covered inverted and equal bounds. Claude added eight tests and GPT six. |
+| Normalize labels | [#10](https://github.com/sgvirtzman-ux/opal-codex-test/pull/10) · $0.60 | [#8](https://github.com/sgvirtzman-ux/opal-codex-test/pull/8) · $0.45 | Both retained first-seen order. Claude added input type checks. Its reviewer noted quadratic duplicate detection. |
+| Group into pages | [#12](https://github.com/sgvirtzman-ux/opal-codex-test/pull/12) · $0.70 | [#11](https://github.com/sgvirtzman-ux/opal-codex-test/pull/11) · $0.20 | Both handled empty input and invalid sizes. Claude also rejected invalid input types. |
+
+**Run conditions.** Claude Code 2.1.358 processed single issues 3, 4 and 5
+in foreground mode with Fable intake, Opus spec/build/approval and Sonnet
+review. Windows Codex desktop used the in-chat agent tools and the new
+scripts for issues 1, 2 and 9. The parent session already had factory roles
+loaded. The test exercised manual in-chat orchestration during development,
+so fresh skill discovery and hook trust still need separate verification.
+Neither run used a dashboard, watcher or update check. Python 3.14.2
+ran `python -m unittest discover -v` via Git Bash. CLI 0.174.0 was checked
+separately for command policy.
+
+**Interruption and steering.** A five-hour usage limit interrupted the
+first two GPT jobs before intake completed. After the operator returned,
+the parent reacquired the stale lease and resumed both saved ids. The
+operator requested a switch to Sol after intake and spec, which used
+GPT-6.2 Astra high. All subsequent Codex roles used GPT-6.2 Sol medium,
+including every role of issue 9. Both original jobs continued concurrently
+through review and merge without another restart. This demonstrates
+recovery and steering. A completely unattended two-job run remains unverified.
+
+**Commands and artifacts.** Run `job lease take --no-watch`, `job queue --park`,
+`job create <issue>` or `job resume <id>`, `job header`, `job identify`, `route`,
+`job advance`, `gate --try` for Codex, `gate`, `job sync`, `job spec-approval`,
+`job merge`, `job summary` and `job lease release` per the skill. Invoke the
+scripts via Python with `--runtime codex` in Codex. Each checkout retained
+`factory/jobs/<id>/` with job.json, issue.md, intake.md, spec.md, build.md,
+decision.md and round-1/{checks,review-code,merge-checks}.md.
+The checked heads in table order (Claude/GPT) were d3490b0/2384a0e,
+5f31a82/ce7826e and 16b4eea/f3db4c4. All reached intake → spec → build →
+gate → review → approve → merging → merged.
+
+**Usage.** The last Codex `token_usage_record.thread_token_usage.total_tokens`
+per identified child summed to 947,407, 1,089,817 and 895,327 respectively.
+Each matched the corresponding job.json count exactly (0% difference,
+5% tolerance). This checks aggregation against local Codex telemetry,
+not an independent billing report. Estimates include factory agents only.
+Rates and cache accounting differ by runtime. These small tasks do not
+establish general quality or cost parity. The operator judges the results.
+
+## Repeatable comparison
+
+Run `python3 tests/test_parity.py` from the repository root on Linux or macOS.
+The Ubuntu WSL run passed 41 checks with Python 3.10.6 and Git 2.34.1.
+The test calls the shipped `job`, `route` and `gate` commands with default
+Claude settings and again with `--runtime codex`. Each run gets fresh local
+Git repositories, an isolated transcript directory and either a fake `gh`
+executable or a loopback Jira server. It prints each job's directory, stage
+history and Markdown inventory. No hosted tickets, branches, or databases are
+used.
+
+All three pairs reached `intake → spec → build → gate → review → approve →
+merging`. The columns below describe the first delivery. The test supplies the
+same scope, work and verdicts to each runtime. **These fixtures do not evaluate model quality.** A scripted PASS establishes that Opal accepted the artifact.
+It says nothing about which defects either model would have found.
+
+| Fixture | Scope checked | Review findings supplied | Retries | Human interventions | Claude result | Codex result | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GitHub #51, add greeting | Single repo, code, one PR | Code PASS | 0 | None | Merged | Merged | No model calls |
+| Jira PROJ-1, prepare regions | Files only, exact CSV, no push | Code, silent failures and DB PASS | 0 | File execution left to team | Handoff | Handoff | No model calls |
+| Jira PROJ-2, import regions | Workspace, code and CSV for `data` | Code, silent failures and DB PASS | 0 | Team must run files and merge | Handoff | Handoff | No model calls |
+
+Every pair matched on the sequence of stages, rounds, verdicts and artifact
+names. Inspect `factory/jobs/<id>/job.json`, `issue.md`, `intake.md`,
+`spec.md`, `build.md`, `round-1/checks.md`, `round-1/review-*.md` and
+`decision.md`. The code and mixed jobs also have `round-1/merge-checks.md`.
+The two CSV jobs have `round-1/deliverables/regions.csv` and a matching
+attachment on the fake tracker.
+
+| Additional matrix case | Observed evidence |
+| --- | --- |
+| Reopen | GitHub #51 became startable again. A new job with `reopen_of` and a separate branch finished at `merged`. |
+| Jira with sub-tasks | PROJ-2 stayed Sprint Ready with no comments. The child received the attachment and ready-for-PR label. The workspace's `web` check deliberately fails, so a successful gate verifies selection of `data`. |
+| Trusted comments versus operator feedback | After handoff, PROJ-1 imported the trusted teammate's comment in `feedback-1.md` as quoted ticket data with no query approval. It omitted a stranger's comment. A blocked build then resumed from separate operator feedback in `feedback-2.md`. No queries ran. |
+| Missing browser | The test checks the builder's BLOCKED instruction. It separately supplies CHANGES from both visual reviewers on #52. Approval fails and the next build starts round 2. Role instructions alone cannot verify that an agent actually looked at the page. |
+
+## Browser smoke test on native Windows
+
+Python 3.14.2 and Git 2.52.0.windows.1 ran the Codex commands on a temporary
+single-repo fixture in a path containing spaces. The tracker was the loopback
+Jira server in `tests/fake_jira.py`. For job `001-add-a-dark-mode` a UI intake
+routed code, UX and UI to `gpt-6.2-sol` at medium effort. Both `gate --try`
+and the recorded gate passed. The dashboard showed the build and then its
+pending reviews. The job summary reported unavailable cost with no rollout.
+
+One test operator captured the Opal dashboard in three independent
+`agent-browser` 0.45.0 sessions. There were no model-generated visual verdicts.
+The screenshots and accessibility snapshots use `<role>-<width>.png` and
+`<role>-<width>.txt` in the local evidence folder.
+
+| Stage | Session | Loopback port | Viewports |
+| --- | --- | --- | --- |
+| Build | `001-add-a-dark-mode-builder` | 5110 | 1366 × 850 and 390 × 844 |
+| Review | `001-add-a-dark-mode-ux` | 5111 | 1366 × 850 and 390 × 844 |
+| Review | `001-add-a-dark-mode-ui` | 5112 | 1366 × 850 and 390 × 844 |
+
+To repeat, run `python factory/bin/dashboard --port <port>` in the fixture,
+then `agent-browser --session <session> open http://127.0.0.1:<port>/dashboard.html`.
+Use that same `--session` for `set viewport <width> <height>`, `wait --text
+"<issue title>"`, `snapshot`, `screenshot <file>` and `close`. Stop only the
+dashboard process you started. For a model-run UI job, require separate
+builder, UX and UI evidence on the changed page in their own artifacts.
+
+## Remaining operator checks
+
+Use disposable, equivalent issues on two independent copies of the same
+base revision. Run `/factory run <issue>` in Claude Code and `$factory run
+<issue>` in Codex. Keep the original scope, routing, tools and checks identical.
+Collect the version and surface, branch head, ticket and PR links, commands,
+job artifacts, findings by reviewer, rounds, interventions and API-equivalent
+estimate for each pair. The operator judges the three comparisons directly.
+
+- Verify fresh installs and GitHub merges on Windows CLI and desktop and on macOS or Linux
+  CLI. Exercise the two-job loop with status and steering, three jobs under a
+  small thread cap, and restarts during build, review and approval.
+- Check both directions of a live runtime handoff. Exercise hook trust,
+  failing checks and declined database approval without accessing production.
+- Compare one Codex job's agent-only token count to the same set of threads
+  in Codex. Include retries and cached input once. Record the report and
+  relative difference against the agreed 5% tolerance. Treat missing usage
+  or a zero denominator as unverifiable.

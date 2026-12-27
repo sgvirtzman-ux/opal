@@ -5,3 +5,4 @@
 factory/bin/* text eol=lf
 tests/bin/* text eol=lf
 *.sh text eol=lf
+.codex/agents/*.toml text eol=lf

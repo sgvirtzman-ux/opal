@@ -1,8 +1,7 @@
 # Design
 
-How the factory works, and why it's built this way. The source is small
-enough to read in one sitting: one skill, eight agents, three scripts, four
-small modules (tracker, code host, workspace, deliverables) and a config file.
+Two orchestrators share ten role definitions, a Python state machine and
+the same artifacts. Each runtime can continue work the other started.
 
 ## The idea
 
@@ -23,7 +22,8 @@ skim a job on the dashboard and read the detail only where it matters.
 | Code host | `factory/lib/codehost.py` | The only code that knows where the repo is hosted: GitHub PRs, or plain git with a hand-off to the team. |
 | Workspace | `factory/lib/workspace.py` | Which repos the factory builds: the one it lives in, or several clones in the folder it lives in. |
 | Deliverables | `factory/lib/deliverables.py` | Files a job hands over instead of, or as well as, code: SQL scripts and data the team runs by hand. |
-| Orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
+| Codex orchestrator | `.agents/skills/factory/SKILL.md` | The session running `$factory run` delegates to generated `.codex/agents/*.toml` profiles. |
+| Claude orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
 | Agents | `.claude/agents/*.md` | One file per role. Each reads files, writes exactly one file, and replies with one line. |
 | State | `factory/jobs/<job-id>/` | `job.json`, its history in `events.jsonl`, plus every agent's file. Gitignored, local to the machine running the factory. |
 | Spine | `factory/bin/job`, `gate`, `route` | Deterministic. `job` is the only writer of `job.json` and refuses illegal moves. |
@@ -52,6 +52,60 @@ approver (opus*)   → APPROVE: sync origin/main, gate, then gh pr merge (github
 `needs-decision`, `build`, `gate`, `review`, `approve`, `merging`,
 `needs-human`, `handoff`, `parked`, `merged`, `delivered`, `rejected`.
 The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
+
+## Runtime handoff
+
+The Codex parent waits for child completion in chat. Claude Code uses
+background agents and notifications. In both cases `job` owns state and
+transition guards. The parent holds the lease using its session id. A
+Codex child uses `job identify <id> <role> --runtime codex` to associate
+its thread with the precise job folder and role. A thread identifier in
+accounting data never authorizes a stage change.
+
+`job plan --threads N` allocates free child threads among active jobs,
+rotating the start after the previous batch. `concurrency` limits jobs,
+whereas the effective Codex thread limit includes every occupied child.
+Large review panels therefore run in waves. Every lens must return a valid
+verdict. Only blocking CHANGES send work back. Reviewers have separate
+contexts, even in the same wave.
+
+After the old run stops, the new parent takes the lease and calls
+`job resume <id> --runtime codex` or `job resume <id> --runtime claude`.
+Missing runtime fields mean Claude. The original reviewer tiers and advisory
+set survive the switch. Opal resolves them again for the new runtime and
+records stage, round, runtime and dispatched agents in `stages`. A fresh
+builder reads the existing worktree and files. Completed verdicts remain
+valid for their round, and only missing or invalid reviewers need to run.
+Approval and merge still require the original gate and review evidence.
+
+Claude's `agent_models` overrides belong to Claude. Codex resolves role
+defaults and reviewer tiers through `runtimes.codex.tiers` with an optional
+explicit reviewer effort. The generated profiles omit model and effort so
+the orchestrator can pass them at spawn. An unsupported model stops that
+job. The builder's self-check and trusted project hook give earlier feedback.
+The authoritative gate still runs before review.
+
+## Remaining limitations
+
+- This is an in-chat loop. Quota or session loss can interrupt it. A fresh
+  run needs the same installation, Git metadata and local artifacts, plus a
+  released or stale lease. There is no remote worker or automatic failover.
+- Codex preflight cannot establish the active model catalogue, hook trust
+  or all session-specific thread overrides. Verify them in the host. Supply
+  the effective cap explicitly on Python 3.10. Subagents share sandbox
+  permissions. Command rules cover particular prefixes outside the sandbox.
+  See [Codex controls](factory/docs/codex-controls.md) for containment and
+  exact operator approval requirements.
+- `factory/lib/codex_usage.py` depends on version-sensitive local rollout
+  formats under `CODEX_HOME`. It counts cumulative increments once per
+  thread, including cache reads in input. Claude counts cache reads only
+  for pricing. A mixed job's total therefore combines different token
+  conventions. Estimates exclude the parent session and may be partial or
+  unavailable when logs or prices are missing. They cannot predict a bill.
+- The [parity matrix](factory/docs/parity.md) distinguishes automated
+  fixtures from live runs. A passing fixture cannot establish model quality,
+  hook trust, operator steering or native behavior on an untested surface.
+  Visual reviews need isolated browser sessions and actual page evidence.
 
 ## Decisions
 
@@ -253,7 +307,7 @@ session by default, which covers three jobs with six reviewers each.
 
 A lease, `factory/jobs/lease.json`, keeps it to one: `/factory run` takes it,
 and a second session is refused while it is fresh. The holder is the Claude
-Code session id. There is no process to check for life, because the
+Code session id or the Codex parent thread id prefixed with `codex:`. There is no process to check for life, because the
 orchestrator has none that lasts as long as the run: it exists only in turns,
 between which background agents and a watcher work. So the lease has a
 heartbeat, refreshed by the session's own `job` commands and by `job watch`,
@@ -447,7 +501,7 @@ is a person's call, with `job reject`. Two rules keep this safe:
   the orchestrator runs only while it has no agent running. Every other queue
   read reports the job and leaves it.
 
-**Cost is measured per job.** Claude Code writes each subagent's transcript,
+**Claude cost is measured per job.** Claude Code writes each subagent's transcript,
 with model and token counts per message, to
 `~/.claude/projects/<project>/<session>/subagents/`. Every factory prompt starts
 with the job's folder, so `factory/bin/job` sums the transcripts that name it

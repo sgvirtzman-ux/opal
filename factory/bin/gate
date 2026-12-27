@@ -17,6 +17,9 @@ Usage:
                            exit 0 on PASS, 1 on FAIL, 3 on GATE: BUSY, 2 when it couldn't run
   gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure,
                            exit 0 when the worktree is busy or its lock can't be taken (the gate decides)
+  gate --codex-hook        Codex builder SubagentStop event on stdin
+
+Add --runtime codex to the first three commands for a Codex job. Legacy jobs default to Claude.
 
 Exit 2 from the first three means the gate couldn't run: the checks lock failed
 for another reason than another run holding it, bad usage, or a setup error.
@@ -43,6 +46,7 @@ the gate skips the checks script and fails if the branch has any commits.
 import errno
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 import time
@@ -99,6 +103,7 @@ TAIL = 80
 
 sys.path.insert(0, str(FACTORY / "lib"))
 import deliverables  # noqa: E402
+import runtimes  # noqa: E402
 import shell  # noqa: E402
 import workspace  # noqa: E402
 
@@ -119,11 +124,15 @@ def git(worktree, *args):
     return res.stdout
 
 
-def load_job(job_id):
+def load_job(job_id, runtime):
     path = FACTORY / "jobs" / job_id / "job.json"
     if not path.exists():
         die(f"no job {job_id}")
     job = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        runtimes.check(job, runtime)
+    except ValueError as e:
+        die(str(e))
     try:
         repo = workspace.Workspace(CONFIG, ROOT).for_job(job)
     except workspace.WorkspaceError as e:
@@ -201,8 +210,8 @@ def file_problems(job, repo):
     return out
 
 
-def gate(job_id, mode):
-    job, repo = load_job(job_id)
+def gate(job_id, mode, runtime):
+    job, repo = load_job(job_id, runtime)
     worktree = job["worktree"]
     if job["round"] < 1:
         die(f"{job_id} hasn't started a build round")
@@ -277,7 +286,33 @@ def hook():
         content = json.loads(f.readline())["message"]["content"]
     prompt = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content)
     job_id = prompt.split("Job: ", 1)[1].split(".", 1)[0]
-    job, repo = load_job(job_id)
+    check_builder(job_id, "claude")
+
+
+def codex_hook():
+    """The final builder message is a documented event field. Never open Codex transcripts."""
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        die("invalid JSON for Codex SubagentStop")
+    if (not isinstance(event, dict) or event.get("hook_event_name") != "SubagentStop"
+            or event.get("agent_type") != "builder" or type(event.get("stop_hook_active")) is not bool):
+        die("expected a Codex builder SubagentStop event with a boolean stop_hook_active")
+    if event["stop_hook_active"]:
+        return
+    reply = event.get("last_assistant_message")
+    match = re.fullmatch(r"STATUS: (READY|BLOCKED) \| Job: ([0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*)",
+                         reply.strip() if isinstance(reply, str) else "")
+    if not match:
+        die("missing or invalid job id. Reply with STATUS: READY | Job: <id> or STATUS: BLOCKED | Job: <id>")
+    if match[1] == "READY":
+        check_builder(match[2], "codex")
+
+
+def check_builder(job_id, runtime):
+    job, repo = load_job(job_id, runtime)
+    if runtime == "codex" and job["stage"] != "build":
+        die(f"{job_id} isn't in build. Check your job id.")
     wrong = file_problems(job, repo)
     if wrong:
         print("Your deliverables won't pass the gate:\n" + "\n".join(f"- {w}" for w in wrong)
@@ -305,11 +340,17 @@ def hook():
 
 def main(argv):
     if argv == ["--hook"]:
-        hook()
-    elif len(argv) == 1 and not argv[0].startswith("-"):
-        gate(argv[0], "check")
-    elif len(argv) == 2 and argv[1] in ("--merge", "--try"):
-        gate(argv[0], argv[1][2:])
+        return hook()
+    if argv == ["--codex-hook"]:
+        return codex_hook()
+    try:
+        runtime, argv = runtimes.parse(argv)
+    except ValueError as e:
+        die(str(e))
+    if len(argv) == 1 and not argv[0].startswith("-"):
+        gate(argv[0], "check", runtime)
+    elif len(argv) == 2 and not argv[0].startswith("-") and argv[1] in ("--merge", "--try"):
+        gate(argv[0], argv[1][2:], runtime)
     else:
         die(__doc__.strip())
 

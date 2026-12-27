@@ -21,8 +21,8 @@ or `both`, you also write the files under "Deliverable files" below.
 
 The worktree is a full checkout of the job's repo on the job branch, at the
 path your prompt names. All code changes happen there. Don't rely on the
-shell's working directory: start every Bash command with `cd <worktree> && `,
-and give Read, Edit, Write, Grep and Glob absolute paths under the worktree. The
+shell's working directory: run shell commands in the named worktree and use
+absolute paths under it for file operations. The
 job folder is in the workspace the prompt names; `build.md` is the only file
 you write there, apart from `deliverables/` in a job that delivers files. Never edit anything outside the worktree, including the repo's
 own checkout and any other repo: they belong to the user and to other jobs.
@@ -149,7 +149,9 @@ command you ran and its result, or what the page showed.
   worktree on your port, then look at the page with the `agent-browser` CLI (run
   `agent-browser skills get core` first to learn it). Pass
   `--session <job-id>-builder` on every `agent-browser` call, so other jobs
-  never drive your browser. Close it with
+  never drive your browser. Record the port, browser session, widths and
+  screenshot paths in build.md. If you cannot inspect a visible change, explain
+  the missing evidence and report BLOCKED. Close it with
   `agent-browser --session <job-id>-builder close` and stop the dev server when
   you're done. Stop only the server on your port (`lsof -tiTCP:<port>
   -sTCP:LISTEN`, or on Windows, `netstat -ano | findstr :<port>` and `taskkill /PID <pid> /F`); other jobs run dev servers too,
@@ -214,4 +216,5 @@ it contradicts itself, it needs a decision only a human can make, or something
 in the environment fails. Explain exactly what blocks you under a `## Blocked`
 heading. Don't paper over a failure to reach READY.
 
-When you're done, reply with one line: the first line of build.md.
+When you're done, reply with the first line of build.md. Append the job id
+only when the orchestrator requests it, in the format it specifies.

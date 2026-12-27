@@ -213,7 +213,8 @@
   .open .scrim { opacity: 1; pointer-events: auto; }
   .open .drawer { transform: none; }
   .d-head { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); position: relative; }
-  .d-head .num { font-size: 12px; }
+  .d-head .num { font-size: 12px; padding-right: 34px; }
+  #d-runtimes { max-height: 6em; overflow: auto; }
   .d-head h3 { margin: 4px 40px 6px 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   .close {
     position: absolute; top: 16px; right: 16px; width: 32px; height: 32px;
@@ -342,6 +343,7 @@
       <div class="num" id="d-num"></div>
       <h3 id="d-title"></h3>
       <div class="links" id="d-links"></div>
+      <div class="meta" id="d-runtimes"></div>
       <button class="close" data-close aria-label="Close">×</button>
     </div>
     <div class="d-body">
@@ -354,8 +356,8 @@
 <script>
 const POLL_MS = 2000
 const COLUMNS = [
-  { label: 'Intake', who: 'intake · fable', stages: ['intake', 'needs-info'] },
-  { label: 'Spec', who: 'spec-writer · opus', stages: ['spec'] },
+  { label: 'Intake', who: 'intake', stages: ['intake', 'needs-info'] },
+  { label: 'Spec', who: 'spec-writer', stages: ['spec'] },
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
@@ -485,9 +487,22 @@ function shortTokens(n) {
 }
 
 // `14.4k tokens / $1.23`, or the cost alone for a job with no count.
-function spend(cost, tokens) {
-  const money = `$${Number(cost).toFixed(2)}`
-  return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+function spend(cost, tokens, status) {
+  if (status === 'unavailable' || (status === 'partial' && !cost && !tokens)) return 'unavailable'
+  const money = !Number.isFinite(cost) || (status === 'partial' && !cost) ? 'unavailable'
+    : cost > 0 && cost < 0.005 ? '<$0.01' : '$' + cost.toFixed(2)
+  const counts = Number.isFinite(tokens) ? shortTokens(tokens) + ' tokens / ' : ''
+  return counts + money + (status === 'partial' ? ' (partial)' : '')
+}
+
+function runtimeHistory(job) {
+  const stages = job.stages || []
+  if (new Set(stages.map((s) => s.runtime)).size <= 1) return job.runtime || 'claude'
+  return stages.map((s) => s.stage + (s.round || '') + '=' + s.runtime).join(' · ')
+}
+
+function coverage(jobs) {
+  return jobs.some((j) => ['partial', 'unavailable'].includes(j.usage_status)) ? 'partial' : null
 }
 
 // The example jobs keep their issue and PR numbers but have no URLs.
@@ -526,7 +541,8 @@ function card(job, rounds, compact) {
     repoTag(job),
     risk ? `<span class="risk-${esc(risk)}">${esc(risk)}</span>` : '',
     reopen,
-    `<span>${spend(job.cost_usd, job.tokens)}</span>`,
+    `<span title="${esc(runtimeHistory(job))}">${esc(job.runtime || 'claude')}</span>`,
+    `<span>${spend(job.cost_usd, job.tokens, job.usage_status)}</span>`,
     `<span>${elapsed(job)}</span>`,
   ].join('')
   return `
@@ -591,7 +607,7 @@ async function render() {
   // Tokens add up only the jobs that have a count; jobs from before tokens were recorded show cost alone.
   const counts = jobs.map((j) => j.tokens).filter((t) => Number.isFinite(t))
   const tokens = counts.length ? counts.reduce((sum, t) => sum + t, 0) : null
-  $('totals').textContent = `${running} running · ${spend(cost, tokens)} API-equivalent`
+  $('totals').textContent = `${running} running · ${spend(cost, tokens, coverage(jobs))} API-equivalent`
 }
 
 async function poll() {
@@ -684,9 +700,10 @@ async function refreshDrawer() {
   const job = jobs.find((j) => j.id === openJobId)
   if (!job) return
   $('d-num').innerHTML = (job.repo ? `${repoTag(job)} · ` : '')
-    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · ${spend(job.cost_usd, job.tokens)} · ${elapsed(job)}`)
+    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · ${spend(job.cost_usd, job.tokens, job.usage_status)} · ${elapsed(job)}`)
   $('d-title').textContent = job.title
   $('d-links').innerHTML = links(job)
+  $('d-runtimes').textContent = runtimeHistory(job)
 
   const base = `jobs/${job.id}/`
   const files = sortFiles((await listFiles(base)).filter((f) => f.endsWith('.md') || isDeliverable(f)))

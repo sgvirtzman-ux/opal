@@ -209,7 +209,9 @@
       rescoped: intake.rescoped === true,
       repo: typeof job.repo === 'string' && job.repo ? job.repo : null,
       repoColor: typeof job.repo === 'string' && job.repo ? repoColor(config, job.repo) : null,
-      cost: Number(job.cost_usd) || 0,
+      cost: Number.isFinite(job.cost_usd) ? job.cost_usd : null,
+      status: job.usage_status,
+      runtime: runtimeHistory(job),
       tokens: tokensOf(job),
       started: job.started || null,
       ended: job.ended || null,
@@ -269,9 +271,22 @@
   }
 
   // `14.4k tokens / $1.23`, or the cost alone for a job with no count.
-  function spend(cost, tokens) {
-    const money = `$${Number(cost).toFixed(2)}`
-    return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+  function spend(cost, tokens, status) {
+    if (status === 'unavailable' || (status === 'partial' && !cost && !tokens)) return 'unavailable'
+    const money = !Number.isFinite(cost) || (status === 'partial' && !cost) ? 'unavailable'
+      : cost > 0 && cost < 0.005 ? '<$0.01' : '$' + cost.toFixed(2)
+    const counts = Number.isFinite(tokens) ? shortTokens(tokens) + ' tokens / ' : ''
+    return counts + money + (status === 'partial' ? ' (partial)' : '')
+  }
+
+  function runtimeHistory(job) {
+    const stages = job.stages || []
+    if (new Set(stages.map((s) => s.runtime)).size <= 1) return job.runtime || 'claude'
+    return stages.map((s) => s.stage + (s.round || '') + '=' + s.runtime).join(' · ')
+  }
+
+  function coverage(jobs) {
+    return jobs.some((j) => ['partial', 'unavailable'].includes(j.usage_status)) ? 'partial' : null
   }
 
   // ---- Events: one poll against the last ------------------------------------
@@ -305,7 +320,7 @@
       if (v.decision && v.decision !== p.decision) events.push({ type: 'decision', job: v.id, decision: v.decision })
       if (v.stage !== p.stage) events.push({ type: 'move', job: v.id, from: p.stage, to: v.stage })
       if (v.round > p.round) events.push({ type: 'new-round', job: v.id, round: v.round })
-      if (v.cost !== p.cost) events.push({ type: 'coin', job: v.id, from: p.cost, to: v.cost })
+      if (v.cost !== null && v.cost !== p.cost) events.push({ type: 'coin', job: v.id, from: p.cost, to: v.cost })
     }
     for (const p of prev.jobs) {
       if (!next.byId.has(p.id)) events.push({ type: 'leave', job: p.id, aged: next.hiddenIds.has(p.id) })
@@ -482,6 +497,7 @@
         config,
         running: jobs.filter((v) => v.live).length,
         // Every job's cost, hidden ones too, as on the board's footer.
+        status: coverage(raw.map((r) => r.job)),
         cost: raw.reduce((sum, r) => sum + (Number(r.job.cost_usd) || 0), 0),
         // The same jobs' token counts, of those that have one; null when none does.
         tokens: counts.length ? counts.reduce((sum, t) => sum + t, 0) : null,

@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "SubagentStop": [
+      {
+        "matcher": "^builder$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 factory/bin/gate --codex-hook",
+            "commandWindows": "python factory/bin/gate --codex-hook",
+            "timeout": 3600,
+            "statusMessage": "Running the factory builder checks"
+          }
+        ]
+      }
+    ]
+  }
+}

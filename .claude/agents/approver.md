@@ -24,9 +24,8 @@ real decision to make, not a second review of a change that is fine.
 ## Where you work
 
 The worktree is a full checkout of the job's repo on the job branch, at the
-path your prompt names. Don't rely on the shell's working directory: start
-every Bash command with `cd <worktree> && `, and give Read, Grep and Glob
-absolute paths under the worktree. The job folder is in the workspace the
+path your prompt names. Don't rely on the shell's working directory: run shell commands in the named worktree and use
+absolute paths under it for file operations. The job folder is in the workspace the
 prompt names; your one file goes there.
 
 ## Live databases

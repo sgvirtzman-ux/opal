@@ -17,8 +17,8 @@ data fix can't be reverted like code.
 
 Your prompt gives the job's worktree: a full checkout of the job's repo on the
 job branch, at the path the prompt names. Don't rely on the shell's working
-directory: start every Bash command with `cd <worktree> && `, and give Read,
-Grep and Glob absolute paths under the worktree. The job folder is in the
+directory: run shell commands in the named worktree and use
+absolute paths under it for file operations. The job folder is in the
 workspace the prompt names; your one file goes there.
 
 ## Live databases

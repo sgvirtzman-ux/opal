@@ -13,6 +13,15 @@
     "handoff": "factory:ready-for-pr",
     "files_ready": "factory:ready-to-run"
   },
+  "runtimes": {
+    "codex": {
+      "tiers": {
+        "fable":  { "model": "gpt-6.2-astra", "effort": "high" },
+        "opus":   { "model": "gpt-6.2-astra", "effort": "high" },
+        "sonnet": { "model": "gpt-6.2-sol", "effort": "medium" }
+      }
+    }
+  },
   "review_routing": {
     "low":    { "code": "sonnet" },
     "medium": { "code": "sonnet", "silent-failures": "sonnet" },
@@ -32,13 +41,17 @@
   },
   "protected_paths": [
     "factory/checks.sh",
-    "factory/config.json"
+    "factory/config.json",
+    ".codex/hooks.json",
+    ".codex/rules/*"
   ],
   "ports": { "base": 5100, "step": 10 },
   "dashboard_port": 8000,
   "done_compact_days": 3,
   "done_hide_days": 7,
   "prices_usd_per_mtok": {
+    "gpt-6.2-astra":     { "input": 8.0, "output": 40.0, "cache_write_30m": 10.0, "cache_read": 0.40, "long_context": 272000 },
+    "gpt-6.2-sol":       { "input": 2.0, "output": 10.0, "cache_write_30m": 2.5, "cache_read": 0.10, "long_context": 272000 },
     "claude-fable-5-2":  { "input": 8.0,  "output": 40.0, "cache_write_5m": 10.0, "cache_write_1h": 16.0, "cache_read": 0.20 },
     "claude-fable-5-1":  { "input": 10.0, "output": 50.0, "cache_write_5m": 12.5, "cache_write_1h": 20.0, "cache_read": 0.25 },
     "claude-opus-5-6":   { "input": 4.0,  "output": 20.0, "cache_write_5m": 5.0,  "cache_write_1h": 8.0,  "cache_read": 0.20 },

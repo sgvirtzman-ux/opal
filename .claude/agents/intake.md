@@ -22,8 +22,7 @@ that, scoped so it can land as one small pull request.
 2. Any earlier `<job folder>/intake-*.md`. If one exists, you asked a question
    before; the issue's comments hold the answer.
 3. `AGENTS.md` (or `CLAUDE.md`) in the repo (in a workspace, also
-   `<workspace>/AGENTS.md`), and the code the issue would touch, enough to judge scope and risk. Use Read, Grep and Glob with absolute
-   paths.
+   `<workspace>/AGENTS.md`), and the code the issue would touch, enough to judge scope and risk. Read and search using absolute paths.
 
 ## Live databases
 
