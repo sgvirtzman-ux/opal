@@ -120,6 +120,35 @@ check("authoritative gate catches a failed check and protected change even witho
       and "test failed here" in (f.dir(jid) / "round-1/checks.md").read_text())
 check("gate failure prevents review", "gate didn't pass" in f.job("advance", jid, "review", ok=False).stderr)
 script.write_text(good)
+protected_job = build(f, "4")
+protected_dir = f.dir(protected_job)
+worktree = f.state(protected_job)["worktree"]
+added = ".codex/rules/review notes.rules"
+renamed = ".codex/rules/renamed.rules"
+f.commit_and_push(protected_job, added, "# Empty policy fixture.\n")
+f.git("mv", "LICENSE", renamed, cwd=worktree)
+f.git("commit", "-qm", "Move a file into the protected rules directory", cwd=worktree)
+f.git("push", "-q", "origin", f.state(protected_job)["branch"], cwd=worktree)
+f.git("config", "diff.renames", "true", cwd=worktree)
+r = hook(last_assistant_message=f"STATUS: READY | Job: {protected_job}")
+check("Codex stop hook refuses a new policy file and a rename into protected rules",
+      r.returncode == 2 and all(f"A {p}" in r.stderr for p in (added, renamed)), r.stderr)
+r = f.bin("gate", protected_job, "--try", ok=False)
+check("self-check refuses the policy changes even though checks pass and writes no verdict",
+      r.returncode == 1 and "checks exit 0" in r.stdout and all(f"A {p}" in r.stdout for p in (added, renamed))
+      and not (protected_dir / "round-1/checks.md").exists(), r.stdout)
+(protected_dir / "build.md").write_text("STATUS: READY\n")
+f.job("advance", protected_job, "gate")
+r = f.bin("gate", protected_job, ok=False)
+check("authoritative gate records the protected additions and prevents review",
+      r.returncode == 1 and all(f"A {p}" in r.stdout for p in (added, renamed))
+      and "gate didn't pass" in f.job("advance", protected_job, "review", ok=False).stderr, r.stdout)
+f.job("advance", protected_job, "build")
+r = f.bin("gate", protected_job, "--merge", ok=False)
+check("merge gate applies the same protection",
+      r.returncode == 1 and all(f"A {p}" in r.stdout for p in (added, renamed))
+      and (protected_dir / "round-2/merge-checks.md").is_file(), r.stdout)
+
 for issue, kind in (("2", "files"), ("3", "both")):
     key = f.to_files_approved(issue, "Publish report", {"report.csv": "id\n1\n"}, kind,
                               "include.txt" if kind == "both" else None)

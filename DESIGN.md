@@ -395,8 +395,9 @@ evidence for taking a reviewer off the list and giving it a veto.
 reviewer is spawned, and again after syncing with `main` before the merge.
 A failing build goes straight back to the builder with the log. The gate runs
 the main checkout's copy of `checks.sh`, so a branch can't edit the checks it
-is judged by. It fails any branch that modifies or deletes a file under
-`protected_paths`: the factory's own checks and config. Tests aren't
+is judged by. It fails any branch that adds, changes or removes a file
+matching `protected_paths`, including a rename into or out of a protected
+path. This protects the factory's checks and configuration. Tests aren't
 protected, since features have to update them; the code reviewer fails any
 test that was weakened, skipped or special-cased to pass. The
 builder also has a `Stop` hook in its frontmatter (Claude Code runs it as

@@ -28,6 +28,12 @@ and writes no verdict. Even after a skipped hook or busy checks lock, the
 builder runs `gate <id> --try --runtime codex` before reporting READY. The
 orchestrator must still run the authoritative gate before review. Only
 `job merge` performs the final sync and merge-time gate for code.
+For single-repo installs, keep the `protected_paths` entries for
+`.codex/config.toml`, `.codex/hooks.json` and `.codex/rules/*`. The
+Codex hook and both gates refuse changes to those paths, including a newly
+added rule file or a rename into the rules directory. In a multi-repo
+workspace, keep project policy in the installation root. Set per-repo
+`protected_paths` for any controls that live inside a job's repo.
 
 ## Live data
 

@@ -369,7 +369,7 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   `{slug}` (the title's first words): for example `dev_{issue}_{slug}` gives
   `dev_PROJ-12_add-dark-mode-toggle`. Include `{id}` or `{issue}` so each job
   gets its own branch.
-- `protected_paths`: keep the two factory entries, add
+- `protected_paths`: keep the factory and Codex control entries, add
   `factory/reference.json` (the update check at the start of `/factory run`
   trusts the URL in it, so no job may change it), and don't add the project's
   tests. Features legitimately change existing tests (a new required field

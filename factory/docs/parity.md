@@ -148,6 +148,21 @@ review files. It ends with one fake GitHub PR and evidence from both gates.
 This exercises the scheduler and job commands with subprocesses. The live
 Codex capacity and session-kill runs are still pending.
 
+## Codex hook and policy checks · #127
+
+Codex CLI 0.174.0 App Server `hooks/list` discovered the project
+`SubagentStop` hook on native Windows and Linux under WSL. An isolated
+configuration trusted the project and enabled hooks. Both clients reported
+the builder hook as untrusted. Windows selected `python` from
+`commandWindows`, and Linux selected `python3`.
+`codex execpolicy check` returned `prompt` for the documented production
+helper invocation on both systems. The helper was never executed.
+
+`python3 tests/test_codex_controls.py` verifies that a rule addition or a
+rename into a protected path is refused by the Codex hook, self-check,
+review gate and merge gate. The interactive hook continuation after
+trusting the hook and the interactive approval denial still need evidence.
+
 ## Remaining operator checks
 
 Use disposable, equivalent issues on two independent copies of the same

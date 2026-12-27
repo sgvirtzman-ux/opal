@@ -145,17 +145,12 @@ def load_job(job_id, runtime):
 
 
 def protected_changes(worktree, repo):
-    """Existing files under protected_paths that the branch modified or deleted."""
-    diff = git(worktree, "diff", "--name-status", f"origin/{repo.base}...HEAD")
-    hits = []
-    for line in diff.splitlines():
-        status, *paths = line.split("\t")
-        if status.startswith("A"):
-            continue
-        old = paths[0]  # for renames and copies, the original path
-        if any(fnmatch.fnmatch(old, pattern) for pattern in repo.protected_paths):
-            hits.append(f"{status[0]} {old}")
-    return hits
+    """Every changed path matching protected_paths, including new files."""
+    # Represent renames as a deletion and an addition so both paths are checked.
+    diff = git(worktree, "diff", "--name-status", "--no-renames", "-z", f"origin/{repo.base}...HEAD")
+    fields = iter(diff.removesuffix("\0").split("\0")) if diff else iter(())
+    return [f"{status} {path}" for status, path in zip(fields, fields)
+            if any(fnmatch.fnmatch(path, pattern) for pattern in repo.protected_paths)]
 
 
 def lock_minutes():
@@ -326,6 +321,10 @@ def check_builder(job_id, runtime):
     job, repo = load_job(job_id, runtime)
     if runtime == "codex" and job["stage"] != "build":
         die(f"{job_id} isn't in build. Check your job id.")
+    if runtime == "codex" and deliverables.has_code(job):
+        protected = protected_changes(job["worktree"], repo)
+        if protected:
+            die(f"protected paths changed: {', '.join(protected)}. Restore them or report BLOCKED.")
     wrong = file_problems(job, repo)
     if wrong:
         print("Your deliverables won't pass the gate:\n" + "\n".join(f"- {w}" for w in wrong)

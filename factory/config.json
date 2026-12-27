@@ -42,6 +42,7 @@
   "protected_paths": [
     "factory/checks.sh",
     "factory/config.json",
+    ".codex/config.toml",
     ".codex/hooks.json",
     ".codex/rules/*"
   ],
