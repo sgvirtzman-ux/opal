@@ -1445,6 +1445,7 @@ def record_reference(job, stage):
         if stage == "handoff":
             old, new = patches.merge_base(repo.path, repo.base, head), head
         else:
+            patches.git(repo.path, "fetch", "origin", repo.base)
             forwarded = None
             for tip in dict.fromkeys((branch_head(job) or head, head)):  # the branch may have moved on since the merge
                 try:
@@ -1474,12 +1475,12 @@ def record_merge(job):
     """Save the head of the job's branch as it merged as `merged_head`: what the factory submitted, or for a merge
     made by hand the PR's head on GitHub, and in git mode the commit git matched, with what a person added to it.
     For a job merged out of needs-human, also save whether it got new commits since, as `changed_since_escalation`.
-    Either is null when it can't be told. `merged_commits` has every commit that landed, for record_reverts(); empty
-    when git can't tell which. Needs record_reference() first."""
+    Either is null when it can't be told. `merged_commits` has every commit that landed, or is null for
+    record_reverts() to look again. Needs record_reference() first."""
     repo, pushed, escalated = repo_of(job), job.get("pushed_head"), job["stage"] == "needs-human"
     old, _, new = job["reference_patch"].partition("..")
     merged, whole = pushed, True  # whole: nothing can have been added after merged
-    changed, commits = None, []
+    changed = commits = None
     try:
         if new:
             commits = patches.git(repo.path, "log", "--format=%H", f"{old}..{new}").stdout.split()
@@ -1553,6 +1554,22 @@ def set_outcome(job):
     return label
 
 
+def landed_commits(job):
+    """Every commit that landed on the base with a merged job that has no `merged_commits`: one merged before that was
+    recorded, or while git failed. Empty when git can't tell which."""
+    repo = repo_of(job)
+    try:
+        if not job.get("pushed_head"):
+            return []
+        old, new = patches.landed(repo.path, repo.base, job["pushed_head"])
+        return patches.git(repo.path, "log", "--format=%H", f"{old}..{new}").stdout.split()
+    except patches.NotFound:
+        return []
+    except patches.PatchError as e:  # its commit is gone from this clone, say: looking again wouldn't help
+        eval_warning(job, e)
+        return []
+
+
 REVERT_DAYS = 30  # how long after its merge a job is watched for a revert
 
 
@@ -1570,11 +1587,16 @@ def record_reverts(jobs):
             patches.git(repo.path, "fetch", "origin", repo.base)
             log = patches.git(repo.path, "log", f"--since={since}", "--grep=This reverts commit", "--format=%x00%H%n%B",
                               f"refs/remotes/origin/{repo.base}").stdout
-            for entry in reversed(log.split("\0")[1:]):  # oldest first
+            entries = log.split("\0")[1:]
+            for j in merged if entries else []:  # only once there's a revert to match
+                if j.get("merged_commits") is None:
+                    j["merged_commits"] = landed_commits(j)
+                    save(j)
+            for entry in reversed(entries):  # oldest first
                 sha, _, message = entry.partition("\n")
                 undone = re.findall(r"This reverts commit ([0-9a-f]{7,40})", message)
                 for j in merged:
-                    own = {j.get("merged_head"), j.get("pushed_head"), *j.get("merged_commits", [])} - {None}
+                    own = {j.get("merged_head"), j.get("pushed_head"), *j["merged_commits"]} - {None}
                     # A commit of the job's own that undoes an earlier one of its commits is part of its work.
                     if "reverted" not in j and sha not in own and any(c.startswith(u) for c in own for u in undone):
                         j["reverted"] = {"sha": sha, "t": now()}

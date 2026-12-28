@@ -83,9 +83,8 @@ def added(repo, base, old, start, head):
 
 
 def landed(repo, base, head):
-    """Find where a job's pushed head landed on origin's base branch: (the base's commit before it, the commit that
-    brought it in). NotFound when git can't tell, as after a squash merge."""
-    git(repo, "fetch", "origin", base)
+    """Find where a job's pushed head landed on origin's base branch, as last fetched: (the base's commit before it,
+    the commit that brought it in). NotFound when git can't tell, as after a squash merge."""
     tip = f"refs/remotes/origin/{base}"
 
     def contains(commit):

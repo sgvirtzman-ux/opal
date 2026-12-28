@@ -392,6 +392,37 @@ check("a revert on the job's own branch of its own earlier commit isn't a revert
 undone = revert("-m", "1", merge)
 f.job("queue")
 check("...and a later revert of its merge is", f.state(own).get("reverted", {}).get("sha") == undone, f.state(own))
+
+print("--- reverts of jobs whose commits weren't recorded")
+f.git("pull", "-q", "origin", "main", cwd=f.team)
+g1, g2, g3, g4 = (handed_off(n) for n in ("25", "26", "27", "28"))
+for j in (g1, g2, g3, g4):
+    f.team_merge(f.state(j)["branch"], "squash" if j == g4 else "no-ff")
+    shas[j] = f.git("rev-parse", "HEAD", cwd=f.team).strip()
+f.env["PATH"] = f"{f.work / 'gitbin'}{os.pathsep}{path}"  # git fetch origin main fails
+r = f.job("merged", g2)
+f.env["PATH"] = path
+check("git failing while a merge is recorded: merged_commits null", f.state(g2)["merged_commits"] is None, f.state(g2))
+f.job("queue"); f.job("merged", g4)
+
+
+def without(jid, **fields):
+    """The job as one merged before any of this was recorded has it, with these fields."""
+    s = {k: v for k, v in f.state(jid).items() if k not in {"merged_commits", "merged_head", "reference_patch", "outcome"}}
+    (f.dir(jid) / "job.json").write_text(json.dumps({**s, **fields}, indent=2))
+
+
+without(g1); without(g3, pushed_head="1" * 40); without(g4)
+found = {g1: revert("-m", "1", shas[g1]), g2: revert("-m", "1", shas[g2])}
+revert("-m", "1", shas[g3]); revert(shas[g4])
+r = f.job("queue")
+check("the next sweep finds the merge again and records its revert: for an older job, and for one git failed on",
+      all(f.state(j).get("reverted", {}).get("sha") == found[j] and shas[j] in f.state(j)["merged_commits"] for j in found),
+      [f.state(j) for j in found])
+check("one git can't find gets an empty list, with one warning when its commit is gone, and stops no other",
+      f.state(g3)["merged_commits"] == f.state(g4)["merged_commits"] == [] and "reverted" not in f.state(g4)
+      and r.stderr.count("eval data") == 1 and g3 in r.stderr, (r.stderr, f.state(g3), f.state(g4)))
+check("...and isn't looked for again", not f.job("queue").stderr)
 before = {j: (f.dir(j) / "job.json").read_bytes() for j in (a, b, c, d, e)}
 revert(undo[a])  # the work goes back in: that doesn't clear it
 f.job("queue")

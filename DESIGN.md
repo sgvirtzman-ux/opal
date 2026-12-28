@@ -517,7 +517,9 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   branch got new commits after `escalated_head`, merges of the base left out, or
   `null` when git can't tell, as when the branch was rewritten since.
 - `merged_commits`: every commit that landed with the job, from the range in
-  `reference_patch`; empty when that's `unavailable`.
+  `reference_patch`; `null` when that's `unavailable`. A job without them, one
+  merged before they were recorded included, is looked up in git once, when
+  there's a revert to match, and gets an empty list if git can't tell.
 - `reverted`: the `sha` of the commit that reverted the job's work, and `t`,
   when the factory saw it. Each `job queue` that isn't a `--peek` looks for one
   on the base branch for 30 days after a job merged: a commit whose message says
