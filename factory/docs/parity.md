@@ -304,6 +304,19 @@ During the live run, issue 15 woke the issue-16 watcher. The watcher was
 replaced, issue 15 was ignored in that workspace, and the source session
 stopped the replacement before releasing its lease.
 
+**Codex to Claude.** With a one-child cap, `$factory run 15` advanced
+`001-parity-test-report-pending` to round-one review on the existing
+[PR #19](https://github.com/sgvirtzman-ux/opal-codex-test/pull/19). The first
+gate passed at `66acf0c`. Codex stopped after the code review passed and
+left the advisory review pending. Its queue watcher ignored unrelated issue
+16, returned `WATCH: IDLE` during the run, and was replaced while the lease
+remained active. Codex stopped the watcher, released the lease and exited.
+`/factory run 15` resumed the existing review in Claude with the same job,
+PR and round. The code review and first gate matched their pre-handoff
+SHA-256 digests. Claude re-resolved the reviewer tiers to Sonnet and ran only
+the missing advisory review, which wrote a PASS. The approval and merge-time
+gate remain open.
+
 ## Acceptance checklist
 
 | Issue | Verified evidence | Open operator checks |
