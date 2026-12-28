@@ -14,7 +14,8 @@ counted; a transcript whose prompt isn't UTF-8 or text, or that can't be opened,
 counts toward no job; each such transcript gets one warning per command. When the
 estimate itself fails, the command goes on and the job keeps its figures.
 `usage_by_agent` splits the same figures by the agent each transcript's sidecar
-names, and its parts add up to the job's."""
+names, and its parts add up to the job's. Once Claude Code deletes a transcript,
+the job's own copy counts instead."""
 import importlib.machinery, importlib.util, json, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -446,5 +447,30 @@ check("(p) a transcript whose agent can't be told, or isn't the factory's, count
 check("(p) job summary shows the totals as before, nothing per agent",
       re.sub(r"\s+", " ", f.job("summary", j).stdout.splitlines()[1]) == re.sub(r"\s+", " ", summary.splitlines()[1]).replace(
           "0 tokens / $0.00", "4.6k tokens / $0.07"), f.job("summary", j).stdout)
+
+# ================= (q) transcripts Claude Code has deleted ==================
+print("--- transcripts deleted since")
+before = {k: f.state(j)[k] for k in ("tokens", "cost_usd", "usage_by_agent")}
+(f.dir(j) / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- asked\n\n"
+                                    "## Questions\n1. Which?\n")
+f.job("advance", j, "needs-info")  # it waits, so its transcripts are kept
+f.job("sync", j)
+check("(q) while Claude Code still has them, the kept copies aren't counted as well",
+      {k: f.state(j)[k] for k in before} == before, f.state(j))
+for path in (PROJECT / "session-9" / "subagents").iterdir():  # Claude Code's cleanup, but for the intake's
+    if "p1" not in path.name:
+        path.unlink()
+r = f.job("sync", j)
+check("(q) once it has deleted them, the copies count: the same tokens, cost and usage per agent",
+      {k: f.state(j)[k] for k in before} == before, (f.state(j), before))
+copy = f.dir(j) / "transcripts" / "agent-p3.jsonl.gz"  # the builder's second: 2,000 tokens, $0.03
+for what, data in (("cut off", copy.read_bytes()[:-20]), ("not gzip", b"nothing"), ("garbled", copy.read_bytes()[:12] + b"\xff" * 40)):
+    whole = copy.read_bytes()
+    copy.write_bytes(data)
+    r = f.job("sync", j, ok=False)
+    copy.write_bytes(whole)
+    check(f"(q) a copy that is {what}: one warning, and the rest still counts",
+          r.returncode == 0 and f.state(j)["tokens"] == before["tokens"] - 2000 and r.stderr.count("agent-p3.jsonl.gz") == 1,
+          (f.state(j)["tokens"], r.stderr))
 
 check.finish()

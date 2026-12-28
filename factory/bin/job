@@ -149,6 +149,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
@@ -1223,7 +1224,8 @@ def agent_of(path):
     """The factory agent a transcript is of: the subagent_type Claude Code keeps in agent-<id>.meta.json beside it, or
     `unknown` when there's none to read or it isn't one of the factory's."""
     try:
-        agent = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))["agentType"]
+        meta = path.with_name(path.name.split(".")[0] + ".meta.json")
+        agent = json.loads(meta.read_text(encoding="utf-8"))["agentType"]
         return agent if agent in AGENT_MODELS or agent.startswith("reviewer-") else "unknown"
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return "unknown"
@@ -1236,6 +1238,13 @@ def entry_time(entry):
         return t if t.tzinfo else None
     except (ValueError, LookupError, TypeError, AttributeError):
         return None
+
+
+def all_transcripts(job):
+    """Claude Code's transcripts, and the job's own copies of ones Claude Code has deleted since (keep_transcripts)."""
+    live = list(transcripts_dir().glob("*/subagents/agent-*.jsonl"))
+    names = {f"{path.name}.gz" for path in live}
+    return live + [p for p in (job_dir(job["id"]) / "transcripts").glob("agent-*.jsonl.gz") if p.name not in names]
 
 
 def usage(job):
@@ -1260,10 +1269,11 @@ def usage(job):
     """
     prices = CONFIG["prices_usd_per_mtok"]
     total, total_tokens, by_agent = 0.0, 0, {}
-    for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
+    for path in all_transcripts(job):
         usage_by_message, times = {}, []
         try:
-            with path.open("rb") as f:  # decoded line by line, so a bad byte costs only its own line
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rb") as f:  # decoded line by line, so a bad byte costs only its own line
                 if not names_job(path, f, job):
                     continue
                 f.seek(0)
@@ -1286,8 +1296,9 @@ def usage(job):
                             usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
                         else:
                             transcript_warning(path, BAD_LINES)
-        except OSError as e:
-            transcript_warning(path, f"skipped, it can't be read ({e.strerror or type(e).__name__})")
+        except (OSError, EOFError, zlib.error) as e:  # the last two: a damaged copy
+            why = getattr(e, "strerror", None) or type(e).__name__
+            transcript_warning(path, f"skipped, it can't be read ({why})")
             continue
         mine = by_agent.setdefault(agent_of(path), {"spawns": 0, "tokens": 0, "cost_usd": 0.0, "seconds": 0})
         mine["spawns"] += 1
