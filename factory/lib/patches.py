@@ -38,21 +38,23 @@ def merge_base(repo, base, commit):
 
 
 def write(repo, old, new, dest):
-    """Write the diff from commit old to commit new, as `git apply` takes it. Past MAX_BYTES, its --stat instead,
-    after a first line that says so."""
-    dest = Path(dest)
+    """Write the diff from commit old to commit new, as `git apply` takes it, after a line that names the two. Past
+    MAX_BYTES, its --stat instead, after a first line that says so."""
+    dest, names = Path(dest), f"DIFF {old}..{new}\n".encode("utf-8")  # `git apply` skips lines before the first diff
     tmp = dest.with_name(dest.name + ".tmp")
     try:
         with tmp.open("wb") as f:  # straight to the file: a patch holds any bytes, and can be big
+            f.write(names)
+            f.flush()
             res = subprocess.run(["git", *DIFF, "-p", "--binary", "--full-index", old, new], cwd=repo, stdout=f,
                                  stderr=subprocess.PIPE)
         if res.returncode != 0:
             raise PatchError(f"`git diff-tree {old} {new}` failed: {res.stderr.decode('utf-8', 'replace').strip()}")
-        size = tmp.stat().st_size
+        size = tmp.stat().st_size - len(names)
         if size > MAX_BYTES:
             stat = git(repo, *DIFF, "--stat=200", old, new).stdout
             tmp.write_bytes(f"PATCH TOO LARGE: {size} bytes, over the limit of {MAX_BYTES}. This is its `git diff "
-                            f"--stat`.\n\n{stat}".encode("utf-8"))
+                            f"--stat`.\n".encode("utf-8") + names + f"\n{stat}".encode("utf-8"))
         tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)

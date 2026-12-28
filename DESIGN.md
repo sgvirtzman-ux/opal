@@ -548,8 +548,11 @@ It also keeps the diffs themselves, since the branch they're on is deleted:
   only while the branch is still on `origin`. When git can't tell what landed,
   as after a squash merge, there's no file and `reference_patch` says so.
 
-A patch over 5 MB isn't cut short: its file holds `git diff --stat` instead,
-after a first line that starts `PATCH TOO LARGE` and gives the size. A job that
+Each patch starts with a line `DIFF <old>..<new>`, the two commits it's
+between, which `git apply` skips. Apply it on `<old>`: that isn't `base_sha` any
+more once the base was merged into the branch. A patch over 5 MB isn't cut
+short: its file holds `git diff --stat` instead, after a first line that starts
+`PATCH TOO LARGE` and gives the size, and then the `DIFF` line. A job that
 delivers only files has no patches; `round-<N>/deliverables/` is its record.
 
 And it keeps `transcripts/`, the only record of what each agent read, ran and

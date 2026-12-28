@@ -269,11 +269,28 @@ check("job merge writes merge-diff.patch: the synced commit against the base it 
       merged != f.gated(k) and applied(rd / "merge-diff.patch", "origin/main", "apply-2") == tree(merged)
       and (rd / "diff.patch").exists(), merged)
 
+
+
+def resolves(wt):
+    """A build that merges the base into its branch, as after a conflict, and then goes on."""
+    f.team_commit_on_main("moved.txt")
+    f.git("fetch", "-q", "origin", cwd=wt); f.git("merge", "-q", "--no-edit", "origin/main", cwd=wt)
+    (wt / "after.txt").write_text("x\n")
+
+
+m = to_gate("11", resolves)
+f.bin("gate", m)
+patch_file = f.dir(m) / "round-1/diff.patch"
+old, new = patch_file.read_text().split("\n", 1)[0].removeprefix("DIFF ").split("..")
+check("with the base merged into the branch, diff.patch's first line names the commit it applies on, not base_sha",
+      new == f.gated(m) and old == rev("origin/main") != f.state(m)["base_sha"]
+      and applied(patch_file, old, "apply-moved") == tree(new), (old, new, f.state(m)["base_sha"]))
+
 big = to_gate("9", lambda wt: (wt / "big.txt").write_text("0123456789abcdef\n" * 330_000))
 f.bin("gate", big)
 text = (f.dir(big) / "round-1/diff.patch").read_text()
 check("a diff over 5 MB: a first line that says so with its size, then git diff --stat",
-      re.match(r"PATCH TOO LARGE: \d{7} bytes, ", text) and "big.txt | 330000 +" in text and len(text) < 1000, text[:500])
+      re.match(rf"PATCH TOO LARGE: \d{{7}} bytes, .*\nDIFF [0-9a-f]{{40}}\.\.{f.gated(big)}\n\n", text) and "big.txt | 330000 +" in text and len(text) < 1000, text[:500])
 f.git("config", "--unset", "diff.external")
 r = with_git_failing("diff-tree", None, big)
 check("a patch that can't be written: a warning, the verdict stands, and the earlier run's patch is gone",
