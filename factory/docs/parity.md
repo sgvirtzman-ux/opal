@@ -251,10 +251,15 @@ exercised the script directly. Client delivery of the continuation remains
 open.
 
 An interactive Windows CLI 0.174.0 trial used a marker-only helper at the
-production-read command path. Automatic approval review rejected a terminal
-keypress because it could have accepted an unseen approval prompt. The test
-session exited with no marker. Interactive denial and the job's resulting
-state remain open.
+production-read command path. An earlier attempt ended when automatic
+approval review rejected a keypress that could have accepted an unseen prompt.
+The follow-up used `-a on-request` and `-c 'approvals_reviewer="user"'` in
+the separate `.worktrees/opal124-live-controls` project. The CLI displayed
+the exact command and the installed rule's live-read approval reason.
+Escape selected the prompt's denial option. The transcript recorded that the
+request was canceled, and the execution marker was absent after the session
+exited. Confirming the blocked state of a live factory job after denial remains
+open.
 
 ## Cross-runtime takeover fixtures · #128
 
@@ -277,7 +282,7 @@ fixture runs. A real agent-driven handoff in each direction remains pending.
 | --- | --- | --- |
 | [#125](https://github.com/sgvirtzman-ux/opal/issues/125) · Foundation | Role generation, routing, preflight and compatibility fixtures. Fresh CLI skill discovery on Windows and WSL. Fresh Windows PowerShell CLI run through a GitHub merge. | Run the finished skill through a GitHub merge on Windows desktop and Linux or macOS CLI. Demonstrate a two-job drain with mid-run status and steering, or document and escalate a confirmed stall. |
 | [#126](https://github.com/sgvirtzman-ux/opal/issues/126) · Scheduling and recovery | Bounded dispatch, advisory reviews, retries and stage recovery exercised through the job commands. | Run three live jobs with a thread cap below the reviewer count. Restart during build, partial review and approval. Capture dispatch, watcher replacement, gates and unique tracker and PR side effects. |
-| [#127](https://github.com/sgvirtzman-ux/opal/issues/127) · Controls | Hook discovery, direct hook and gate failure, rule matching, guarded transitions and human-handoff host fixtures. | Observe trusted hook continuation and untrusted fallback in live Windows and POSIX sessions. Capture interactive denial with the inert helper. |
+| [#127](https://github.com/sgvirtzman-ux/opal/issues/127) · Controls | Hook discovery, direct hook and gate failure, rule matching, guarded transitions and human-handoff host fixtures. Windows CLI denied the inert helper before execution. | Observe trusted hook continuation and untrusted fallback in live Windows and POSIX sessions. Capture the factory job's blocked state after interactive denial. |
 | [#128](https://github.com/sgvirtzman-ux/opal/issues/128) · Runtime takeovers | Lease, both directions, partial review reuse, legacy state, gate and runtime attribution fixtures. | Finish a real job in each direction and record fresh thread identities, resolved models, retained reviews, both gates and tracker and PR side effects. |
 | [#129](https://github.com/sgvirtzman-ux/opal/issues/129) · Usage | Usage fixtures and three saved jobs with aggregate tokens matching the Codex child-thread totals. | Complete. |
 | [#130](https://github.com/sgvirtzman-ux/opal/issues/130) · Parity and docs | Windows and WSL local install and upgrade, three live comparison pairs, scripted parity matrix, and Windows browser smoke tests. | Finish the still-scripted matrix cases with actual agents, including independent builder, UX and UI browser evidence on the changed page. Record the operator's assessment of the comparison. |
