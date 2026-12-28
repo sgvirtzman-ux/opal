@@ -273,8 +273,36 @@ and both gates and their replay patches.
 
 A legacy job with no runtime fields displays as Claude, then keeps that
 history on takeover. A subsequent queue sweep from Claude can record its
-external merge while preserving Codex as the job's last runtime. These are
-fixture runs. A real agent-driven handoff in each direction remains pending.
+external merge while preserving Codex as the job's last runtime.
+
+## Live runtime handoffs · #188
+
+Both trials used the `f1ed515` workspace installation on native Windows,
+with Codex CLI 0.174.0, Claude Code 2.1.358, and Python 3.14.2. The
+Codex model for every dispatched role was GPT-6.2 Sol at medium effort.
+The test repository was `sgvirtzman-ux/opal-codex-test`.
+
+**Claude to Codex.** `/factory run 16` reached round-one approval for
+`002-parity-test-group-job`. Claude recorded the first gate and two Sonnet
+reviews at `998268c`, stopped its watcher, released the lease, and exited
+before dispatching an approver. A fresh `$factory run 16` acquired its own
+lease and resumed the same stage and PR under Codex. Routing resolved both
+reviewers to Sol medium. Both PASS review files and the first gate file
+matched their pre-handoff SHA-256 digests, and only the new Sol approver
+ran. The merge-time gate passed at `998268c` and the existing
+[PR #18](https://github.com/sgvirtzman-ux/opal-codex-test/pull/18) merged
+in round one at `a107886`. Codex released the lease. The stage history
+records Claude intake through review and Codex approval through merge.
+Windows sandbox errors blocked the update lookup and the queue's revert
+scan. The merge succeeded through the CLI's normal approval path. The
+disposable Git checkout used OpenSSL after a Schannel credential error.
+
+The original Claude process had been waiting on its intake command when the
+five-hour Codex limit interrupted the verification session. After the reset,
+the existing Claude process refreshed its lease and continued the saved job.
+During the live run, issue 15 woke the issue-16 watcher. The watcher was
+replaced, issue 15 was ignored in that workspace, and the source session
+stopped the replacement before releasing its lease.
 
 ## Acceptance checklist
 
@@ -283,7 +311,7 @@ fixture runs. A real agent-driven handoff in each direction remains pending.
 | [#125](https://github.com/sgvirtzman-ux/opal/issues/125) · Foundation | Role generation, routing, preflight and compatibility fixtures. Fresh CLI skill discovery on Windows and WSL. Fresh Windows PowerShell CLI run through a GitHub merge. | Run the finished skill through a GitHub merge on Windows desktop and Linux or macOS CLI. Demonstrate a two-job drain with mid-run status and steering, or document and escalate a confirmed stall. |
 | [#126](https://github.com/sgvirtzman-ux/opal/issues/126) · Scheduling and recovery | Bounded dispatch, advisory reviews, retries and stage recovery exercised through the job commands. | Run three live jobs with a thread cap below the reviewer count. Restart during build, partial review and approval. Capture dispatch, watcher replacement, gates and unique tracker and PR side effects. |
 | [#127](https://github.com/sgvirtzman-ux/opal/issues/127) · Controls | Hook discovery, direct hook and gate failure, rule matching, guarded transitions and human-handoff host fixtures. Windows CLI denied the inert helper before execution. | Observe trusted hook continuation and untrusted fallback in live Windows and POSIX sessions. Capture the factory job's blocked state after interactive denial. |
-| [#128](https://github.com/sgvirtzman-ux/opal/issues/128) · Runtime takeovers | Lease, both directions, partial review reuse, legacy state, gate and runtime attribution fixtures. | Finish a real job in each direction and record fresh thread identities, resolved models, retained reviews, both gates and tracker and PR side effects. |
+| [#128](https://github.com/sgvirtzman-ux/opal/issues/128) · Runtime takeovers | Lease, partial review reuse, legacy state, gate and runtime attribution fixtures. Live Claude-to-Codex takeover at approval through merge. | Finish the Codex-to-Claude takeover after partial review and verify review reuse and its final gate. |
 | [#129](https://github.com/sgvirtzman-ux/opal/issues/129) · Usage | Usage fixtures and three saved jobs with aggregate tokens matching the Codex child-thread totals. | Complete. |
 | [#130](https://github.com/sgvirtzman-ux/opal/issues/130) · Parity and docs | Windows and WSL local install and upgrade, three live comparison pairs, scripted parity matrix, and Windows browser smoke tests. | Finish the still-scripted matrix cases with actual agents, including independent builder, UX and UI browser evidence on the changed page. Record the operator's assessment of the comparison. |
 
