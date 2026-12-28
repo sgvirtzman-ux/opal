@@ -179,9 +179,35 @@ or a temporary local bare Git remote.
   with the same fixture environment on both platforms. The update retained
   the custom protected path alongside the three Codex control entries.
 
-These checks exercised installation and migration against disposable local
-fixtures. End-to-end skill execution with a hosted tracker and authentication
-against a real credential store remain open.
+These checks exercised installation and migration with disposable local
+fixtures. The live Windows run below exercised GitHub authentication and
+end-to-end skill execution.
+
+## Live Windows PowerShell CLI run · #124
+
+On December 27, 2026, Codex CLI 0.174.0 used a fresh workspace installation
+from `f1ed515` to process [disposable issue #14](https://github.com/sgvirtzman-ux/opal-codex-test/issues/14).
+The installation used native Windows PowerShell, Python 3.14.2, Git Bash for
+the unittest gate, and a local two-child thread cap. All test Codex tiers used
+GPT-6.2 Sol at medium effort. The installed custom roles, explicit model and
+effort settings, and agent wait tool were exercised in a fresh interactive
+session. The CLI reported the new builder hook at startup and continued
+with the hook untrusted.
+
+After startup, `$factory run 14` processed `001-parity-test-format-elapsed`
+through intake → spec → build → gate → review → approve → merging → merged.
+The builder invoked `gate --try`. Both recorded gates passed at `8a59de1`.
+The code and advisory silent-failures reviewers both returned PASS, and
+[PR #17](https://github.com/sgvirtzman-ux/opal-codex-test/pull/17) merged in
+one round at `22ff88d`. The job has one tracker comment. The watcher exited
+and the lease returned to `FREE`. No mid-run steering was needed for this
+single issue. Its recorded agent usage was 1,794,351 tokens and about $0.39
+API-equivalent.
+
+The local install retains the job folder under
+`.worktrees/opal124-live-windows/factory/jobs/001-parity-test-format-elapsed/`
+with stage and agent attribution in `job.json`, `intake.md`, `spec.md`,
+`build.md`, `decision.md`, and both gates and reviews under `round-1/`.
 
 ## Scheduling and restart fixtures · #126
 
@@ -249,7 +275,7 @@ fixture runs. A real agent-driven handoff in each direction remains pending.
 
 | Issue | Verified evidence | Open operator checks |
 | --- | --- | --- |
-| [#125](https://github.com/sgvirtzman-ux/opal/issues/125) · Foundation | Role generation, routing, preflight and compatibility fixtures. Fresh CLI skill discovery on Windows and WSL. | Run the finished skill through a GitHub merge on Windows PowerShell CLI, Windows desktop and Linux or macOS CLI. Demonstrate a two-job drain with mid-run status and steering, or document and escalate a confirmed stall. |
+| [#125](https://github.com/sgvirtzman-ux/opal/issues/125) · Foundation | Role generation, routing, preflight and compatibility fixtures. Fresh CLI skill discovery on Windows and WSL. Fresh Windows PowerShell CLI run through a GitHub merge. | Run the finished skill through a GitHub merge on Windows desktop and Linux or macOS CLI. Demonstrate a two-job drain with mid-run status and steering, or document and escalate a confirmed stall. |
 | [#126](https://github.com/sgvirtzman-ux/opal/issues/126) · Scheduling and recovery | Bounded dispatch, advisory reviews, retries and stage recovery exercised through the job commands. | Run three live jobs with a thread cap below the reviewer count. Restart during build, partial review and approval. Capture dispatch, watcher replacement, gates and unique tracker and PR side effects. |
 | [#127](https://github.com/sgvirtzman-ux/opal/issues/127) · Controls | Hook discovery, direct hook and gate failure, rule matching, guarded transitions and human-handoff host fixtures. | Observe trusted hook continuation and untrusted fallback in live Windows and POSIX sessions. Capture interactive denial with the inert helper. |
 | [#128](https://github.com/sgvirtzman-ux/opal/issues/128) · Runtime takeovers | Lease, both directions, partial review reuse, legacy state, gate and runtime attribution fixtures. | Finish a real job in each direction and record fresh thread identities, resolved models, retained reviews, both gates and tracker and PR side effects. |
