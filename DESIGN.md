@@ -568,11 +568,28 @@ finish adds new transcripts and refreshes ones that grew, and none is deleted.
 The bytes are copied unread: their format is Claude Code's, not the factory's,
 and it can change.
 
+`build.md` and `decision.md` are overwritten by later rounds, so
+`factory/bin/job` also keeps a byte-for-byte copy of each, named for the round:
+
+- `build-<N>.md`: `build.md` as round N's reviewers and approver got it, copied
+  on `build → gate`.
+- `decision-<N>.md`: what the approver decided in round N, copied on
+  `approve → merging` and `approve → needs-human`, the only moves that act on
+  the approver's own decision. An escalation the factory wrote (a blocked
+  builder, a failed gate, a failed merge) is never copied, so when a merge fails
+  after an APPROVE, `decision.md` holds the factory's reason and
+  `decision-<N>.md` still holds the APPROVE.
+
+They sit beside the originals and not in `round-<N>/`, because the approver is
+told to read every `round-*/` folder: an earlier decision there would give away
+the answer when the job is replayed. A copy that fails only warns, and none is
+left for that round.
+
 A job for a reopened ticket records its own values. None of this decides
 anything: a field that can't be read is `null` (`reference_patch` is
-`unavailable`), a patch or transcript that can't be written is left out, each
-with a warning, and the move goes on. Jobs from before a field existed don't
-have it, so a reader takes a missing one, like `null`, as unknown.
+`unavailable`), a patch, transcript or copy that can't be written is left out,
+each with a warning, and the move goes on. Jobs from before a field or a copy
+existed don't have it, so a reader takes a missing one, like `null`, as unknown.
 
 **Every finished job gets a label for how it turned out.** Grading intake and
 the approver on past jobs needs to know what people did with their decisions.

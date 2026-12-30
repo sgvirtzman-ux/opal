@@ -1,7 +1,7 @@
 """What job.json keeps so a finished job can be replayed and graded later, GitHub mode
 with a fake `gh`: the commits a job started from, the config and prompt each agent
-was spawned with, and the diffs its rounds judged and that landed (git mode too),
-and its agents' transcripts.
+was spawned with, the diffs its rounds judged and that landed (git mode too),
+its agents' transcripts, and each round's build.md and approver's decision.
 None of it may ever block a move."""
 import gzip, hashlib, json, os, re, shutil, sys
 from pathlib import Path
@@ -526,5 +526,148 @@ f.env["CLAUDE_CONFIG_DIR"] = real
 check("transcripts that can't be listed: the move is saved all the same, and nothing is kept",
       r.returncode == 0 and f.state(j)["stage"] == "rejected" and not kept(j)
       and ("no transcripts were kept" in r.stderr or sys.version_info > (3, 10, 99)), r.stderr)
+
+# ================= each round's build.md and the approver's decision: build-<N>.md, decision-<N>.md ==================
+print("--- build.md and decision.md kept for each round")
+S = json.loads(state.read_text())
+S["issues"].update({str(n): {"title": f"Copies {n}", "body": "b", "author": "alice", "labels": ["factory"],
+                             "state": "OPEN", "comments": []} for n in range(30, 40)})
+state.write_text(json.dumps(S))
+BUILD = ["STATUS: READY\r\n\r\n## Summary\r\n- caf\u00e9, round 1\n".encode(),
+         "STATUS: READY\n\n## Summary\n- na\u00efve, round 2\r\n".encode()]
+ESCALATED = "ESCALATE\r\n\r\n## Summary\r\n- which caf\u00e9?\n".encode()
+APPROVED = "APPROVE\n\n## Summary\n- the caf\u00e9 one\r\n".encode()
+
+
+def building(issue):
+    """A job in the build stage of round 1."""
+    jid = create(issue)
+    accept(jid)
+    f.job("advance", jid, "spec")
+    (f.dir(jid) / "spec.md").write_text(f"# Job {issue}\n")
+    f.job("advance", jid, "build")
+    return jid
+
+
+def built(jid, filename, build):
+    """A pushed commit, and build.md as the bytes build."""
+    f.commit_and_push(jid, filename, "x\n")
+    (f.dir(jid) / "build.md").write_bytes(build)
+
+
+def decided(jid, decision):
+    """From the gate stage to approve, with decision.md as the bytes decision."""
+    f.bin("gate", jid); f.job("advance", jid, "review"); f.pass_reviews(jid); f.job("advance", jid, "approve")
+    (f.dir(jid) / "decision.md").write_bytes(decision)
+
+
+def copies(jid):
+    """Every copy anywhere in the job's folder, a leftover .tmp too: {path in the folder: its bytes}."""
+    d = f.dir(jid)
+    return {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*")
+            if re.match("(build|decision)-", p.name) and p.is_file()}
+
+
+j = building("30")
+built(j, "u30.txt", BUILD[0])
+f.job("advance", j, "gate")
+check("build → gate: build-1.md is build.md's bytes, and there's no decision yet", copies(j) == {"build-1.md": BUILD[0]}, copies(j))
+decided(j, ESCALATED)
+f.job("advance", j, "needs-human")
+f.job("feedback", j, stdin="The one on the corner.\n")
+built(j, "u30b.txt", BUILD[1])
+f.job("advance", j, "gate")
+decided(j, APPROVED)
+f.job("merge", j)
+d = f.dir(j)
+check("escalated, sent back and approved in round 2: each round's build.md and decision, byte for byte",
+      f.state(j)["stage"] == "handoff" and copies(j) == {"build-1.md": BUILD[0], "build-2.md": BUILD[1],
+                                                         "decision-1.md": ESCALATED, "decision-2.md": APPROVED}, copies(j))
+check("...with build.md and decision.md still there",
+      (d / "build.md").read_bytes() == BUILD[1] and (d / "decision.md").read_bytes() == APPROVED, os.listdir(d))
+check("...and no build or decision file in a round-<N>/ folder", (d / "round-2").is_dir()
+      and not [p for pattern in ("build*", "decision*") for p in d.glob(f"round-*/**/{pattern}")], sorted(d.glob("round-*/*")))
+
+j = building("31")
+built(j, "u31.txt", BUILD[0])
+f.job("advance", j, "gate")
+decided(j, APPROVED)
+f.team_commit_on_main("u31.txt")
+f.job("merge", j)
+why = (f.dir(j) / "decision.md").read_text()
+check("an APPROVE whose merge conflicts: decision-1.md is the APPROVE, decision.md the factory's escalation",
+      f.state(j)["stage"] == "needs-human" and copies(j) == {"build-1.md": BUILD[0], "decision-1.md": APPROVED}
+      and why.startswith("ESCALATE\n") and "conflicts with main in: u31.txt" in why, (copies(j), why))
+
+cfg_path = f.repo / "factory/config.json"
+real = cfg_path.read_text()
+cfg_path.write_text(json.dumps({**json.loads(real), "max_rounds": 1}))  # so round 1 is the last
+blocked = building("32")
+(f.dir(blocked) / "build.md").write_text("STATUS: BLOCKED\n\n## Blocked\nThe spec contradicts itself.\n")
+f.job("advance", blocked, "needs-human")
+failed = to_gate("33", lambda wt: (wt / "README.md").unlink())  # what checks.sh looks for
+f.bin("gate", failed, ok=False)
+f.job("advance", failed, "needs-human")
+exhausted = f.to_review("34", "Exhausted", "u34.txt")
+for p in (f.dir(exhausted) / "round-1").glob("review-*.md"):
+    p.write_text("VERDICT: CHANGES\n\n## Summary\n- wrong\n")
+f.job("advance", exhausted, "needs-human")
+unreviewed = f.to_review("35", "No review", "u35.txt")
+for p in (f.dir(unreviewed) / "round-1").glob("review-*.md"):
+    p.unlink()
+f.job("advance", unreviewed, "needs-human", "--reviewer-failed")
+cfg_path.write_text(real)
+for what, j, cause in (("a blocked builder", blocked, "builder-blocked"), ("a failed gate on the last round", failed, "gate-failed"),
+                       ("review rounds exhausted", exhausted, "rounds-exhausted"), ("--reviewer-failed", unreviewed, "reviewer-failed")):
+    check(f"{what}: the factory's escalation makes no decision copy",
+          f.state(j)["stage"] == "needs-human" and events(j)[-1].get("cause") == cause
+          and (f.dir(j) / "decision.md").exists() and not any("decision" in name for name in copies(j)), (events(j)[-1], copies(j)))
+
+j = f.to_files_approved("36", "Files only", {"01-fix.sql": "UPDATE x SET y = 1;\n"})
+check("a files-only job gets build-1.md too", copies(j) == {"build-1.md": (f.dir(j) / "build.md").read_bytes()}, copies(j))
+
+j = building("37")
+d = f.dir(j)
+built(j, "u37.txt", BUILD[0])
+(d / "build-1.md").mkdir()
+r = f.job("advance", j, "gate", ok=False)
+check("build-1.md can't be written: one warning naming it, and the move is saved", r.returncode == 0 and f.state(j)["stage"] == "gate"
+      and r.stderr.count(f"job: warning: {j}: eval data: build-1.md wasn't kept") == 1 and not copies(j), (r.stderr, copies(j)))
+decided(j, ESCALATED)
+(d / "decision-1.md").mkdir()
+r = f.job("advance", j, "needs-human", ok=False)
+check("decision-1.md can't be written: the same", r.returncode == 0 and f.state(j)["stage"] == "needs-human"
+      and r.stderr.count(f"job: warning: {j}: eval data: decision-1.md wasn't kept") == 1 and not copies(j), (r.stderr, copies(j)))
+
+j = building("38")
+d = f.dir(j)
+built(j, "u38.txt", BUILD[0])
+(d / "build-1.md").write_text("from an earlier attempt")
+(d / "build-1.md.tmp").mkdir()  # so writing the copy fails
+r = f.job("advance", j, "gate", ok=False)
+check("a copy that fails takes an earlier attempt's copy with it: none is better than a wrong one",
+      r.returncode == 0 and f.state(j)["stage"] == "gate" and "build-1.md wasn't kept" in r.stderr and not copies(j),
+      (r.stderr, copies(j)))
+
+j = building("39")
+d = f.dir(j)
+built(j, "u39.txt", b"STATUS: BLOCKED\n")
+refused = [f.job("advance", j, "gate", ok=False)]
+(d / "build.md").write_bytes(BUILD[0])
+f.commit(j, "u39b.txt")
+refused.append(f.job("advance", j, "gate", ok=False))
+check("a refused build → gate, for its first line or an unpushed commit, makes no copy",
+      all(r.returncode != 0 for r in refused) and "not STATUS: READY" in refused[0].stderr
+      and "isn't pushed" in refused[1].stderr and not copies(j), ([r.stderr for r in refused], copies(j)))
+f.git("push", "-q", "origin", f.state(j)["branch"], cwd=f.state(j)["worktree"])
+(d / "build-1.md").write_text("from an earlier attempt")
+f.job("advance", j, "gate")
+decided(j, ESCALATED)
+r = f.job("advance", j, "merging", ok=False)
+check("a refused approve → merging makes none either; the move that goes through replaces an earlier attempt's copy",
+      r.returncode != 0 and copies(j) == {"build-1.md": BUILD[0]}, (r.stderr, copies(j)))
+(d / "decision-1.md").write_text("from an earlier attempt")
+f.job("advance", j, "needs-human")
+check("...and the same for decision-1.md", copies(j) == {"build-1.md": BUILD[0], "decision-1.md": ESCALATED}, copies(j))
 
 check.finish()

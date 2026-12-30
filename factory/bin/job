@@ -1636,6 +1636,22 @@ def keep_transcripts(job):
             eval_warning(job, f"transcript {posix(path)} wasn't kept: {type(e).__name__}: {e}")
 
 
+def keep_round_copy(job, name):
+    """Copy the job's build.md or decision.md, which a later round overwrites, to <stem>-<round>.md beside it, byte
+    for byte. When that fails, a copy from an earlier attempt at the move goes too: it would pass for this one."""
+    path = job_dir(job["id"]) / name
+    kept = path.with_name(f"{path.stem}-{job['round']}.md")
+    tmp = kept.with_name(f"{kept.name}.tmp")
+    try:
+        shutil.copyfile(path, tmp)
+        tmp.replace(kept)
+    except Exception as e:  # nothing here may stop the move
+        for left in (tmp, kept):
+            with contextlib.suppress(Exception):
+                left.unlink(missing_ok=True)
+        eval_warning(job, f"{kept.name} wasn't kept: {type(e).__name__}: {e}")
+
+
 # ---- Transitions -----------------------------------------------------------
 
 
@@ -2311,6 +2327,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         ahead = int(git(job, "rev-list", "--count", f"origin/{base(job)}..HEAD").stdout)
         if not deliverables.has_code(job):  # files only: nothing to push, no PR
             require(ahead == 0, f"{job['branch']} has {ahead} commit(s), but this job's deliverable is files only")
+            keep_round_copy(job, "build.md")
             return finish(job, stage)
         require(ahead > 0, f"{job['branch']} has no commits on top of origin/{base(job)}")
         git(job, "fetch", "origin", job["branch"], check=False)
@@ -2318,6 +2335,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         res = git(job, "rev-parse", f"origin/{job['branch']}", check=False)
         remote = res.stdout.strip() if res.returncode == 0 else ""
         require(head == remote, f"{job['branch']} isn't pushed: local {head[:7]}, origin {remote[:7] or 'missing'}")
+        keep_round_copy(job, "build.md")
         job["pushed_head"] = head
         if not job["pr"]:  # GitHub: the first build opens the draft PR; git: no PR
             prefix = job.get("pr_title_prefix", "")
@@ -2382,6 +2400,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
         want = "APPROVE" if stage == "merging" else "ESCALATE"
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
+        keep_round_copy(job, "decision.md")  # only here: every other escalation is the factory's own
         if stage == "needs-human":
             event_note(job, cause="approver")
 
