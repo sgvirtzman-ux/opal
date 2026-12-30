@@ -199,7 +199,7 @@ r = update(j3, c3, c3.result("failed"))
 check("a task T3 reports as failed is failed", state(j3, c3) == "failed", said(r))
 
 # ---- Another target, only when asked ------------------------------------------------------
-jt = gated(f, "24"); ct = launch(f, jt, "reviewer-code")
+jt = jobs[24] = gated(f, "24"); ct = launch(f, jt, "reviewer-code")
 r = f.act(COORD, "t3", "retarget", jt, "reviewer-code")
 check("no new target under an attempt at work", r.returncode == 1 and "at work" in r.stderr, said(r))
 update(jt, ct, ct.result("failed")); f.set_config(lambda x: x.update(t3_default_reviewer="opus"))
