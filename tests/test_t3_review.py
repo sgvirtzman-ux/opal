@@ -87,7 +87,7 @@ check("same-provider and cross-provider children start the same way", {a["target
 
 # ---- Trouble ------------------------------------------------------------------------------
 r = f.act(COORD, "t3", "update", j5, kids["code"].id, stdin=kids["code"].result("completed", "gpt-6.2-sol", "BLOCKED: git diff: refused"))
-check("a blocked tool leaves the lens to run again, once what it lacked is there", "DISPATCH reviewer-code" in next_(j5) and "git diff" in r.stdout, (said(r), next_(j5)))
+check("a blocked tool leaves the lens to run again, once what it lacked is there", any(x.startswith("STOP reviewer-code was blocked: BLOCKED: git diff") for x in next_(j5)) and "git diff" in r.stdout, (said(r), next_(j5)))
 verdict(j5, kids["silent-failures"], "silent-failures")
 verdict(j5, kids["security"], "security", executed="claude-haiku-5-5")
 check("another model than asked for holds the round", any(x.startswith("HELD reviewer-security: it ran on claude-haiku-5-5") for x in next_(j5)), next_(j5))
