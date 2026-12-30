@@ -126,8 +126,9 @@ Usage:
   job effort <agent>             the effort level (low, medium, high, xhigh, max) config.json
                                  agent_models sets for the same four; prints nothing when it sets none
   job spawned <job> <agent>      record that <agent> (its subagent_type) is about to be spawned for the job: the
-                                 model, effort, prompt file and config it runs with, in job.json `provenance`
-                                 and events.jsonl. Prints nothing
+                                 model, effort, prompt file and config it runs with, and for intake the commit
+                                 of the checkouts it reads, in job.json `provenance` and events.jsonl.
+                                 Prints nothing
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
   job check-tracker              check the tracker's and the code host's settings, on Jira with
@@ -1402,8 +1403,8 @@ def eval_git(job, path, *args):
         return None
 
 
-def record_intake_checkout(job):
-    """Save the commit intake reads, each repo's own checkout, as `intake_sha`, and whether tracked files there
+def intake_checkout(job):
+    """The commit intake reads, each repo's own checkout, as `intake_sha`, and whether tracked files there
     differ from it as `intake_dirty`: one value, or in a workspace, where intake picks the repo, one per repo."""
     sha, dirty = {}, {}
     for name, repo in ws().repos.items():
@@ -1412,7 +1413,7 @@ def record_intake_checkout(job):
         dirty[name] = None if changes is None else bool(changes)
     if not ws().multi:
         (sha,), (dirty,) = sha.values(), dirty.values()
-    job["intake_sha"], job["intake_dirty"] = sha, dirty
+    return {"intake_sha": sha, "intake_dirty": dirty}
 
 
 def record_base(job):
@@ -2738,7 +2739,7 @@ def cmd_create(arg):
         job["split_from"] = track_ref(parent)
     try:
         write_issue_md(job)
-        record_intake_checkout(job)
+        job.update(intake_checkout(job))
         save(job)
     except BaseException:
         # A half-made job folder would hold the job id and confuse the next
@@ -3506,6 +3507,8 @@ def cmd_spawned(job, agent):
         dirty = None if commit is None or changes is None else bool(changes)
     spawn = {"agent": agent, "model": setting.get("model"), "effort": setting.get("effort"), **hashes,
              "factory_commit": commit, "factory_dirty": dirty}
+    if agent == "intake":  # read again for each attempt: job.json's own values stay the first one's
+        spawn.update(intake_checkout(job))
     job.setdefault("provenance", []).append({"round": job["round"], "t": now(), **spawn})
     _queued.setdefault(job["id"], []).append({"event": "spawn", **spawn})
     save(job)

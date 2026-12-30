@@ -504,7 +504,14 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   `config.json` and `SKILL.md`; and `factory_commit`, the commit checked out in
   the folder that holds `factory/`, with `factory_dirty` `true` when any of the
   three files isn't as that commit has it. A workspace folder that isn't a git
-  repo has `null` for both.
+  repo has `null` for both. An intake spawn's record, and its `spawn` event,
+  also have `intake_sha` and `intake_dirty`, in the shape above, read again
+  right before that spawn. Intake can run more than once (after a question to
+  the author, a park or a respawn), so to find the commit an attempt read, look
+  on that attempt's intake record or event; the top-level values are from
+  `job create`. A record or event from before these two were added has neither,
+  which means unknown: for such a job only the top-level values exist, and they
+  are the first attempt's.
 - `reference_patch`: the commits `reference.patch` (below) is between, as
   `<old>..<new>`, or `unavailable`, with why in `reference_patch_reason`.
 - `escalated_head`: the gated commit (`COMMIT` in the round's `checks.md`) when

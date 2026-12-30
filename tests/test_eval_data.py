@@ -139,6 +139,7 @@ check("a reopened ticket's job records its own commits, not the old job's",
 print("--- job spawned")
 sha = lambda path: hashlib.sha256((f.repo / path).read_bytes()).hexdigest()
 FIELDS = {"agent", "model", "effort", "agent_sha256", "config_sha256", "skill_sha256", "factory_commit", "factory_dirty"}
+INTAKE = {"intake_sha", "intake_dirty"}  # on an intake spawn only
 cfg_path = f.repo / "factory/config.json"
 cfg = json.loads(cfg_path.read_text())
 cfg["agent_models"] = {"spec-writer": "opus", "builder": {"model": "sonnet", "effort": "high"}, "approver": {"effort": "low"}}
@@ -174,9 +175,12 @@ approver = f.repo / ".claude/agents/approver.md"
 approver.write_text(approver.read_text() + "\nOne more rule.\n")
 said.append(spawn("approver"))
 got, evs = f.state(j)["provenance"], [e for e in events(j) if e["event"] == "spawn"]
-check("one provenance record and one spawn event per call, each with every field, and nothing printed",
-      len(got) == len(evs) == 7 and all(set(x) == FIELDS | {"round", "t"} for x in got)
-      and all({k: e[k] for k in FIELDS | {"round"}} == {k: x[k] for k in FIELDS | {"round"}} for e, x in zip(evs, got))
+fields = [FIELDS | {"round"} | (INTAKE if x["agent"] == "intake" else set()) for x in got]
+check("one provenance record and one spawn event per call, each with every field, and nothing printed; "
+      "intake_sha and intake_dirty are intake's alone",
+      len(got) == len(evs) == 7 and all(set(x) == want | {"t"} for x, want in zip(got, fields))
+      and all(set(e) == want | {"v", "t", "job", "event", "stage", "cost_usd"} for e, want in zip(evs, fields))
+      and all({k: e[k] for k in want} == {k: x[k] for k in want} for e, x, want in zip(evs, got, fields))
       and not any(said), (got, evs, said))
 check("agent, round, model and effort: agent_models for the four pipeline agents, the routing for reviewers, null when unset",
       [(x["agent"], x["round"], x["model"], x["effort"]) for x in got]
@@ -207,6 +211,95 @@ x = f.state(j)["provenance"][-1]
 check("a file or a commit that can't be read: a warning, null, and the rest is recorded",
       r.returncode == 0 and r.stderr.count("eval data: ") == 2 and x["skill_sha256"] is x["factory_commit"] is x["factory_dirty"] is None
       and x["config_sha256"] == got[0]["config_sha256"], (r.stderr, x))
+
+print("--- the commit each intake attempt read")
+
+
+def edit_issue(n, change):
+    S = json.loads(state.read_text())
+    change(S["issues"][n])
+    state.write_text(json.dumps(S))
+
+
+def commit():
+    f.git("commit", "-q", "--allow-empty", "-m", "the checkout moves on")
+    return rev("HEAD")
+
+
+def reads(jid):
+    """(intake_sha, intake_dirty) of each intake spawn, or None when its provenance records and events differ."""
+    recs, evs = ([(x["intake_sha"], x["intake_dirty"]) for x in xs if x["agent"] == "intake"]
+                 for xs in (f.state(jid)["provenance"], [e for e in events(jid) if e["event"] == "spawn"]))
+    return recs if recs == evs else None
+
+
+def intake_again(name, issue, leave=lambda jid: None, back=lambda jid: None):
+    """Two intake spawns with a commit in the checkout between them, made after leave(job) and before back(job)."""
+    first, jid = rev("HEAD"), create(issue)
+    f.job("spawned", jid, "intake")
+    was, lines = f.state(jid), events(jid)
+    leave(jid)
+    second = commit()
+    back(jid)
+    f.job("spawned", jid, "intake")
+    s, evs = f.state(jid), events(jid)
+    check(f"{name}: the second intake spawn has the new commit; the first one's record and event and the top level keep theirs",
+          s["stage"] == "intake" and first != second and reads(jid) == [(first, False), (second, False)]
+          and s["provenance"][:1] == was["provenance"] and evs[:len(lines)] == lines
+          and (s["intake_sha"], s["intake_dirty"]) == (first, False), (first, second, s, evs))
+    check(f"{name}: no other event has the fields but `created`, with its intake_sha",
+          [(e["event"], INTAKE & set(e)) for e in evs if INTAKE & set(e)]
+          == [("created", {"intake_sha"}), ("spawn", INTAKE), ("spawn", INTAKE)], evs)
+    return jid
+
+
+def ask(jid):
+    (f.dir(jid) / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n"
+                                          "## Summary\n- unclear\n\n## Questions\n1. Which?\n")
+    f.job("advance", jid, "needs-info")
+    assert f.state(jid)["stage"] == "needs-info", f.state(jid)
+
+
+def answer(jid):
+    edit_issue("12", lambda i: i["comments"].append({"author": {"login": "alice"}, "body": "The first.",
+                                                     "createdAt": "2099-01-01T00:00:00Z"}))
+    f.job("advance", jid, "intake")
+
+
+def park(jid):
+    edit_issue("13", lambda i: i.update(labels=[]))
+    f.job("advance", jid, "needs-info")
+    assert f.state(jid)["stage"] == "parked", f.state(jid)
+
+
+def unpark(jid):
+    edit_issue("13", lambda i: i.update(labels=["factory"]))
+    f.job("advance", jid, "intake")
+
+
+intake_again("after NEEDS-INFO", "12", ask, answer)
+intake_again("after a park", "13", park, unpark)
+n = intake_again("respawned in intake", "14")
+
+(f.repo / "untracked.txt").write_text("still here\n")
+f.job("spawned", n, "intake")
+clean = reads(n)[-1]
+(f.repo / "README.md").write_text("edited\n")
+f.job("spawned", n, "intake")
+s = f.state(n)
+check("an intake spawn's intake_dirty: false with only an untracked file, true with a tracked change; the top level stays false",
+      clean == (rev("HEAD"), False) and reads(n)[-1] == (rev("HEAD"), True) and s["intake_dirty"] is False, s)
+dirty_job = create("15")
+f.git("checkout", "-q", "--", "README.md")
+f.job("spawned", dirty_job, "intake")
+check("...and a job created with a tracked change keeps its top-level true when intake is spawned on a clean checkout",
+      reads(dirty_job) == [(rev("HEAD"), False)] and f.state(dirty_job)["intake_dirty"] is True, f.state(dirty_job))
+for what, want in (("rev-parse HEAD", (None, False)), ("status --porcelain", (rev("HEAD"), None))):
+    count = len(reads(n))
+    r = with_git_failing(what, "spawned", n, "intake")
+    check(f"an intake spawn with `git {what}` failing: a warning, null for that value alone, and the spawn is recorded",
+          r.returncode == 0 and f"job: warning: {n}: eval data: " in r.stderr and "planted failure" in r.stderr
+          and len(reads(n)) == count + 1 and reads(n)[-1] == want, (r.stderr, f.state(n)["provenance"][-1]))
 
 # ================= the diffs: diff.patch, merge-diff.patch, reference.patch ==================
 print("--- the diff each round was judged on")
