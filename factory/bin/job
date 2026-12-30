@@ -53,6 +53,9 @@ Usage:
                                  without one config.json idle_watch_enabled does. While another session
                                  holds a fresh lease, create, advance, merge, feedback and approve-spec
                                  are refused
+  job lease take [...] --t3      take it for this T3 Code thread (T3CODE_THREAD_ID), for a run whose agents
+                                 go through T3 (the factory-t3 skill); refused outside T3 Code. `--native`
+                                 is a run on Claude Code's own agents, whatever config.json `execution` says
   job lease watcher <task-id>    record the background task id of the run's `job watch` in the lease
   job lease release              give this session's lease up
                                  With tracker.team_dashboard.heartbeat_url (Jira) and OPAL_HEARTBEAT_KEY in
@@ -129,6 +132,12 @@ Usage:
                                  model, effort, prompt file and config it runs with, and for intake the commit
                                  of the checkouts it reads, in job.json `provenance` and events.jsonl.
                                  Prints nothing
+  job t3 catalog [--search <term>]
+                                 keep what T3's orchestrator_capabilities tool returned (stdin) as this
+                                 run's evidence of what T3 can run, and say which config.json t3_targets can't.
+                                 --search adds the result of a search for a model a shortened list left out
+  job t3 check [<job>]           whether every agent the job's stage starts has a T3 target that can run;
+                                 without a job, every role in config.json. Exits 1 naming each that can't
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
   job check-tracker              check the tracker's and the code host's settings, on Jira with
@@ -204,7 +213,9 @@ sys.path.insert(0, str(FACTORY / "lib"))
 import codehost as codehosts  # noqa: E402
 import deliverables  # noqa: E402
 import patches  # noqa: E402
+import routing  # noqa: E402
 import shell  # noqa: E402
+import t3  # noqa: E402
 import tracker as trackers  # noqa: E402
 import workspace  # noqa: E402
 
@@ -242,6 +253,7 @@ PARKS = {stage for stage, to in TRANSITIONS.items() if "parked" in to}
 # reopen is feedback on the same job instead.
 FINISHED = TERMINAL
 CONCURRENCY = CONFIG["concurrency"]
+AGENT_MODELS = routing.AGENT_MODELS
 
 
 class Refused(Exception):
@@ -427,8 +439,19 @@ LEASE_GUARDED = {"create", "advance", "merge", "feedback", "approve-spec"}
 
 
 def session_id():
-    """This Claude Code session's id, the same in its subagents; empty in a person's terminal."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    """Who this command acts for: the Claude Code session's id, the same in its subagents; empty in a person's
+    terminal. In T3 Code it is the thread (`t3:<id>`) once that thread holds the lease (`lease take --t3`), and for
+    a provider with no Claude Code session. A child task has its own thread, so it is never its coordinator."""
+    claude, thread = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(), t3.thread_identity(os.environ)
+    if not thread:
+        return claude
+    if not claude:
+        return thread
+    try:
+        holder = json.loads(LEASE.read_text(encoding="utf-8"))["holder"]
+    except (OSError, ValueError, LookupError, TypeError):  # none, or unreadable: read_lease() says so
+        return claude
+    return thread if holder == thread else claude
 
 
 def require_session():
@@ -436,6 +459,22 @@ def require_session():
     require(sid, "CLAUDE_CODE_SESSION_ID isn't set: the lease belongs to a Claude Code session, so take, watcher and "
                  "release only work in one")
     return sid
+
+
+def execution():
+    """How a run starts its agents by default: config.json `execution`, native (Claude Code's own agents) or t3."""
+    value = CONFIG.get("execution", "native")
+    require(value in ("native", "t3"), f'config.json execution must be "native" or "t3", not {json.dumps(value)}')
+    return value
+
+
+def require_t3_lease():
+    """The lease, when this T3 thread holds it for a T3 run; refuses otherwise."""
+    lease = read_lease()
+    require(lease and lease.get("execution") == "t3" and lease["holder"] == t3.thread_identity(os.environ),
+            "this T3 thread doesn't hold the lease for a T3 run: run factory/bin/job lease take --t3 first"
+            + (f" ({lease_holder(lease)})" if lease else ""))
+    return lease
 
 
 @contextlib.contextmanager
@@ -3075,11 +3114,38 @@ def cmd_lease():
         elif not isinstance(value, str):
             value = json.dumps(value)
         print(f"{field}: {value}" + (" (this session)" if field == "holder" and value == session_id() else ""))
+    if "execution" in lease:
+        print(f"execution: {lease['execution']}")
 
 
-def cmd_lease_take(watch):
-    """watch: the run's watch mode, or None for config.json idle_watch_enabled."""
-    sid = require_session()
+def t3_needed_by():
+    """Who a T3 run is for, as `role → target` text, for a refusal to name."""
+    targets = {a: e["t3"] for a, e in routing.agent_models(CONFIG).items() if "t3" in e}
+    for section in ("review_routing", "surface_reviewers"):
+        for name, entries in routing.reviewer_table(CONFIG, section).items():
+            targets.update({f"reviewer-{r} ({name})": e.get("t3") or routing.default_reviewer(CONFIG)
+                            for r, e in entries.items() if e.get("t3") or routing.default_reviewer(CONFIG)})
+    return ", ".join(f"{who} → {name}" for who, name in targets.items()) or "no role has a T3 target yet"
+
+
+def cmd_lease_take(watch, mode=None):
+    """watch: the run's watch mode, or None for config.json idle_watch_enabled. mode: `native` or `t3` when a flag
+    says how the run starts its agents, or None for config.json `execution`."""
+    if mode == "t3":
+        sid = t3.thread_identity(os.environ)
+        require(sid, "a T3 run needs a T3 Code thread, and this session isn't one: T3CODE_THREAD_ID isn't set, so the "
+                     f"delegate_task tool isn't there for {t3_needed_by()}. Open this folder as a project in T3 Code, "
+                     "start a thread and ask for the factory-t3 skill. For a run on Claude Code's own agents, use "
+                     "`job lease take --native`. Nothing was started")
+    else:
+        require(mode == "native" or execution() == "native",
+                f"config.json execution is t3, so agents run through T3 Code: {t3_needed_by()}. "
+                + ("This is a T3 thread: use the factory-t3 skill, which takes the lease with --t3"
+                   if t3.thread_identity(os.environ) else
+                   "This session isn't a T3 Code thread (T3CODE_THREAD_ID isn't set), so it has no delegate_task tool. "
+                   "Open this folder as a project in T3 Code, start a thread and ask for the factory-t3 skill")
+                + ". For a run on Claude Code's own agents, use `job lease take --native`. Nothing was started")
+        sid = require_session()
     # A bad watch setting stops the run here, before anything starts: the heartbeat depends on the watcher.
     enabled = idle_watch_enabled()
     poll_seconds()
@@ -3090,11 +3156,15 @@ def cmd_lease_take(watch):
         old = read_lease()
         if old and old["holder"] == sid:
             lease = dict(old, heartbeat=now(), watch=watch)
+            require(mode != "native" or "execution" not in old, "this thread holds the lease for a T3 run: release it "
+                                                                "before a native one")
         else:
             require(old is None or stale(old), old and lease_holder(old))
             t = now()
             lease = {"holder": sid, "host": platform.node(), "started": t, "heartbeat": t, "watch": watch,
                      "watcher": None, "ignore": []}
+            if mode == "t3":
+                lease["execution"] = "t3"
         write_lease(lease)
     if old and old["holder"] != sid:
         print(f"job: warning: took over a stale lease: session {old['holder']} on {old['host']} last refreshed it at "
@@ -3412,46 +3482,12 @@ def cmd_header(job):
     print(" ".join(parts))
 
 
-AGENT_MODELS = ("intake", "spec-writer", "builder", "approver")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-
-
-def agent_model_entry(key, value):
-    """One agent_models entry as {"model": ..., "effort": ...}, with only the keys it sets; dies on a bad one."""
-    if isinstance(value, str) and value.strip():
-        return {"model": value.strip()}
-    if not isinstance(value, dict):
-        die(f"config.json agent_models: {key} must be a model name or an object with model and effort, "
-            f"not {json.dumps(value)}")
-    if not value:
-        die(f"config.json agent_models: {key} must set model, effort or both, not {{}}")
-    for k in value:
-        if k not in ("model", "effort"):
-            die(f"config.json agent_models: {key} has unknown key {json.dumps(k)}; only model and effort are allowed")
-    entry = {}
-    if "model" in value:
-        if not isinstance(value["model"], str) or not value["model"].strip():
-            die(f"config.json agent_models: {key} model must be a model name, not {json.dumps(value['model'])}")
-        entry["model"] = value["model"].strip()
-    if "effort" in value:
-        if not isinstance(value["effort"], str) or value["effort"] not in EFFORTS:
-            die(f"config.json agent_models: {key} effort must be one of {', '.join(EFFORTS)}, "
-                f"not {json.dumps(value['effort'])}")
-        entry["effort"] = value["effort"]
-    return entry
-
-
 def agent_setting(agent):
-    """What config.json agent_models sets for one of the four pipeline agents: {"model"?, "effort"?}.
+    """What config.json agent_models sets for one of the four pipeline agents: {"model"?, "effort"?, "t3"?}.
 
     Checks the whole section on every call, and warns about keys that aren't one of the four."""
-    if "agent_models" not in CONFIG:
-        return {}
-    models = CONFIG["agent_models"]
-    if not isinstance(models, dict):
-        die(f"config.json agent_models must be an object, not {json.dumps(models)}")
-    entries = {key: agent_model_entry(key, value) for key, value in models.items()}
-    for key in models:
+    entries = routing.agent_models(CONFIG)
+    for key in entries:
         if key not in AGENT_MODELS:
             print(f"job: warning: config.json agent_models: {key} is ignored; only intake, spec-writer, builder "
                   "and approver are set there (reviewers' models come from review_routing and surface_reviewers)",
@@ -3481,6 +3517,9 @@ def cmd_effort(agent):
 
 def cmd_spawned(job, agent):
     """Record what a fresh spawn of agent runs with, before it: a resume keeps its spawn's prompt and model."""
+    lease = read_lease()
+    require(not (lease and lease.get("execution") == "t3" and lease["holder"] == session_id()),
+            "this run goes through T3 Code, which starts its agents with `job t3`, not Claude Code's Agent tool")
     routed = job["agents"] or {}
     reviewer = agent.removeprefix("reviewer-")
     if agent in AGENT_MODELS:
@@ -3512,6 +3551,146 @@ def cmd_spawned(job, agent):
     job.setdefault("provenance", []).append({"round": job["round"], "t": now(), **spawn})
     _queued.setdefault(job["id"], []).append({"event": "spawn", **spawn})
     save(job)
+
+
+# ---- T3 Code: the targets a T3 run needs, against the live catalog -----------
+#
+# A T3 run is one whose lease was taken with --t3. Its coordinator, a T3 thread,
+# calls T3's tools and hands their results to `job t3`; this script checks them
+# and stays the only writer of job state.
+
+T3_CATALOG = JOBS / "t3-catalog.json"
+
+
+def stdin_json():
+    try:
+        return json.loads(sys.stdin.read())
+    except ValueError as e:
+        raise Refused(f"stdin isn't JSON ({e}): pass the T3 tool's result as it came back")
+
+
+def t3_catalog():
+    """What T3 can run, as this run's coordinator last read it; refuses when it hasn't."""
+    lease = require_t3_lease()
+    try:
+        catalog = json.loads(T3_CATALOG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        catalog = {}
+    # `started` too: a thread that runs the factory again reads the catalog again.
+    require(catalog.get("lease") == [lease["holder"], lease["started"]],
+            "this run hasn't read T3's catalog: call the T3 tool orchestrator_capabilities and pass its result to "
+            "`factory/bin/job t3 catalog` on stdin. If the tool isn't there, T3 Code's MCP server isn't connected to "
+            f"this session, and nothing can run on: {t3_needed_by()}")
+    return catalog
+
+
+def t3_target(job, agent):
+    """The resolved target of one of the job's roles: the one it was given first, whatever config.json says now."""
+    reviewer = agent.removeprefix("reviewer-")
+    if agent in AGENT_MODELS:
+        kept = job.get("t3_targets", {}).get(agent)
+        name = None if kept else agent_setting(agent).get("t3")
+        where = f"agent_models.{agent}"
+    else:
+        routed = job["agents"] or {}
+        require(agent != reviewer and reviewer in routed.get("reviewers", {}), f"{job['id']} wasn't routed to {agent}")
+        kept = routed.get("t3", {}).get(reviewer)
+        entry = {} if kept else routing.routed(CONFIG, job["intake"]).get(reviewer, {})
+        name = entry.get("t3") or routing.default_reviewer(CONFIG)
+        where = f"the {reviewer} entry of review_routing or surface_reviewers (or t3_default_reviewer)"
+    require(kept or name, f"{job['id']}: {agent} has no T3 target: set `t3` in config.json, in {where}")
+    return kept or routing.resolve(CONFIG, name)
+
+
+def keep_t3_target(job, agent, target):
+    """Record a role's target on the job, so a retry runs on the same one."""
+    if agent in AGENT_MODELS:
+        job.setdefault("t3_targets", {})[agent] = target
+    else:
+        job["agents"].setdefault("t3", {})[agent.removeprefix("reviewer-")] = target
+
+
+def t3_stage_agents(job):
+    """The agents the job's stage starts: every routed reviewer in review, one role in the others."""
+    if job["stage"] == "review":
+        return [f"reviewer-{r}" for r in reviewers(job)]
+    return {"intake": ["intake"], "spec": ["spec-writer"], "build": ["builder"],
+            "approve": ["approver"]}.get(job["stage"], [])
+
+
+def t3_problems(catalog, targets):
+    """Every reason the targets can't run, one line each: {role: resolved target} in."""
+    lines = [f"- {p}" for p in t3.feature_problems(catalog)]
+    for role, target in targets.items():
+        problem = t3.target_problem(catalog, target)
+        if problem:
+            lines.append(f"- {role} → {target['target']}: {problem[1]}")
+    return lines
+
+
+def cmd_t3_catalog(term=None):
+    """Keep what orchestrator_capabilities returned (stdin) as this run's evidence of what T3 can run."""
+    lease = require_t3_lease()
+    found = t3.read_catalog(stdin_json())
+    if term:
+        catalog = t3.merge_search(t3_catalog(), found, term)
+    else:
+        catalog = dict(found, lease=[lease["holder"], lease["started"]])
+    catalog["t"] = now()
+    tmp = T3_CATALOG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+    until_allowed(lambda: tmp.replace(T3_CATALOG))
+    targets = {name: {"target": name, **target} for name, target in routing.t3_targets(CONFIG).items()}
+    lines = t3_problems(catalog, targets)
+    print("\n".join([f"T3 CATALOG: {len(targets) - sum(1 for t in targets.values() if t3.target_problem(catalog, t))}"
+                     f" of {len(targets)} targets can run", *lines]))
+
+
+def cmd_t3_check(job=None):
+    """Whether everything the job's stage starts, or without a job every role in config.json, can run on T3 now."""
+    catalog = t3_catalog()
+    if job:
+        agents = t3_stage_agents(job)
+        require(agents, f"{job['id']} is in {job['stage']}, which starts no agent")
+        targets = {a: t3_target(job, a) for a in agents}
+    else:
+        targets, missing = {}, []
+        default = routing.default_reviewer(CONFIG)
+        for agent in AGENT_MODELS:
+            name = agent_setting(agent).get("t3")
+            if name:
+                targets[agent] = routing.resolve(CONFIG, name)
+            else:
+                missing.append(f"- {agent} has no T3 target: set `t3` in config.json agent_models.{agent}")
+        for section in ("review_routing", "surface_reviewers"):
+            for table, entries in routing.reviewer_table(CONFIG, section).items():
+                for r, entry in entries.items():
+                    name = entry.get("t3") or default
+                    if name:
+                        targets[f"reviewer-{r} ({table})"] = routing.resolve(CONFIG, name)
+                    else:
+                        missing.append(f"- reviewer-{r} has no T3 target: set `t3` in config.json {section}.{table}.{r}, "
+                                       "or t3_default_reviewer")
+        require(not missing, "T3 CHECK: FAIL\n" + "\n".join(missing + t3_problems(catalog, targets)))
+    lines = t3_problems(catalog, targets)
+    require(not lines, "T3 CHECK: FAIL\n" + "\n".join(lines))
+    print("T3 CHECK: PASS")
+    for role, target in targets.items():
+        print(f"- {role} → {target['target']}: {target['providerInstanceId']} / {target['model']} "
+              f"{json.dumps(t3.request_options(catalog, target))}")
+
+
+def cmd_t3(args):
+    if args == ["catalog"]:
+        cmd_t3_catalog()
+    elif len(args) == 3 and args[:2] == ["catalog", "--search"] and args[2].strip():
+        cmd_t3_catalog(args[2].strip())
+    elif args == ["check"]:
+        cmd_t3_check()
+    elif len(args) == 2 and args[0] == "check":
+        cmd_t3_check(resolve(args[1]))
+    else:
+        die(f"bad arguments: t3 {' '.join(args)}\n\n{__doc__.strip()}")
 
 
 def cmd_comment(job, text):
@@ -3575,6 +3754,9 @@ def cmd_summary(args):
           "(API-equivalent, factory agents only)")
 
 
+LEASE_TAKE_FLAGS = [w + m for w in ([], ["--watch"], ["--no-watch"]) for m in ([], ["--native"], ["--t3"])]
+
+
 def main(argv):
     if not argv or argv[0] in {"-h", "--help"}:
         print(__doc__.strip())
@@ -3583,6 +3765,8 @@ def main(argv):
     try:
         if cmd in LEASE_GUARDED:
             require_lease_not_elsewhere()
+            if (read_lease() or {}).get("execution") == "t3" and session_id() == t3.thread_identity(os.environ) != "":
+                t3_catalog()  # a T3 run whose T3 tools aren't there stops before it changes a job
         # `lease` and `watch` see to the heartbeat themselves; --peek changes nothing.
         if cmd not in {"lease", "watch"} and [cmd, *args] != ["queue", "--peek"]:
             heartbeat()
@@ -3593,8 +3777,9 @@ def main(argv):
             cmd_watch(args[-1] if "--ignore" in args else "", idle=args[:1] == ["--idle"])
         elif cmd == "lease" and not args:
             cmd_lease()
-        elif cmd == "lease" and args in (["take"], ["take", "--watch"], ["take", "--no-watch"]):
-            cmd_lease_take(None if len(args) == 1 else args[1] == "--watch")
+        elif cmd == "lease" and args[:1] == ["take"] and args[1:] in LEASE_TAKE_FLAGS:
+            mode = args[-1][2:] if args[-1] in {"--native", "--t3"} else None
+            cmd_lease_take(None if not {"--watch", "--no-watch"} & set(args) else "--watch" in args, mode)
         elif cmd == "lease" and len(args) == 2 and args[0] == "watcher" and args[1].strip():
             cmd_lease_watcher(args[1].strip())
         elif cmd == "lease" and args == ["release"]:
@@ -3643,6 +3828,8 @@ def main(argv):
             cmd_effort(args[0])
         elif cmd == "spawned" and len(args) == 2:
             cmd_spawned(resolve(args[0]), args[1])
+        elif cmd == "t3" and args:
+            cmd_t3(args)
         elif cmd == "comment" and len(args) == 1:
             cmd_comment(resolve(args[0]), sys.stdin.read())
         elif cmd == "new-issue" and len(args) == 1:
@@ -3651,7 +3838,8 @@ def main(argv):
             cmd_check_tracker()
         else:
             die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
-    except (Refused, trackers.TrackerError, codehosts.HostError, workspace.WorkspaceError, shell.ShellError) as e:
+    except (Refused, trackers.TrackerError, codehosts.HostError, workspace.WorkspaceError, shell.ShellError,
+            routing.ConfigError, t3.T3Error) as e:
         die(str(e))
 
 
