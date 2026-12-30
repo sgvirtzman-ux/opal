@@ -206,7 +206,10 @@ update(jt, ct, ct.result("failed")); f.set_config(lambda x: x.update(t3_default_
 ct = launch(f, jt, "reviewer-code")
 check("a retry keeps the job's target though config.json changed", ct.args["target"]["model"] == "gpt-6.2-sol")
 update(jt, ct, ct.result("completed", "gpt-6.2-sol", "BLOCKED: x"))
+stuck = f.act(COORD, "t3", "next", jt).stdout
 r = f.act(COORD, "t3", "retarget", jt, "reviewer-code")
+check("a blocked agent is offered again once it has another target", stuck.startswith("STOP reviewer-code was blocked")
+      and f.act(COORD, "t3", "next", jt).stdout == "DISPATCH reviewer-code\n", stuck)
 check("asked to, the job takes the new one, and says both", r.returncode == 0 and "opus (claudeAgent" in r.stdout and "not sol (codex" in r.stdout
       and launch(f, jt, "reviewer-code").args["target"]["model"] == "claude-opus-5-6", said(r))
 f.set_config(lambda x: x.update(t3_default_reviewer="sol"))
