@@ -113,6 +113,14 @@ What these runs showed beyond the scripted tests:
   child's name changed when a coordinator's session was new. `job t3` looks for a
   child by the attempt's id before it starts another.
 
+## Intake without its guard, live
+
+Jobs 007-kappac (Claude coordinator) and 006-kappax (Codex coordinator), with intake
+on Claude Opus 5.6 and no hook in the project. The shell command ran, the file was
+read, and the tool search worked. Nothing was in the guard's log, so `job t3 update`
+printed `blocked: intake got no ticket: the guard saw nothing of this session`. Both
+coordinators stopped there and released the lease.
+
 ## Not tested yet
 
 - A builder on Codex: commit, fetch and push need escalation there.

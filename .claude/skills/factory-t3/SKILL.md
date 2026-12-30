@@ -45,8 +45,8 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
 `null` included, and never fill in one yourself. You need only copy:
 
 - from `orchestrator_capabilities`: `features`, `inheritedProviderInstanceId`,
-  `runtimeMode`, and in `providers` the ones `t3_targets` in `config.json`
-  names, each with all of its fields but only the models the targets name
+  `runtimeMode`, and in `providers` the ones `t3_targets` in
+  `factory/config.json` names, each with all of its fields but only the models the targets name
 - from `delegate_task`: `taskId`, `childThreadId`, `status`,
   `providerInstanceId`, `model`
 - from `t3_thread_send`: `taskId`, `threadId`, `status`
@@ -155,8 +155,9 @@ When the user says stop, or you can't go on:
 2. `job lease release`, always last. Tell the user what was cancelled and what
    stage each job is in.
 
-A run that ends by itself releases the lease too. Keep it only while a child
-is working or waits for the user.
+When a run ends by itself, at `STOP`, `HELD` or `DONE` for every job, run
+`job lease release` too: nothing does it for you. Keep the lease only while a
+child is working or waits for the user.
 
 If a script says another thread holds the lease, that run has taken over.
 Start nothing, settle nothing, and tell the user who holds it.
