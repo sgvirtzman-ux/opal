@@ -152,6 +152,7 @@ Usage:
                                  the attempt is to stop; it counts as stopped when an update says so
   job t3 discard <job> <attempt> a person looked at a held attempt (what they found on stdin): the agent may run again
   job t3 cleanup <job> <attempt> close the browser session and stop the dev server an ended attempt left on its port
+  job t3 retarget <job> <agent>  give an agent the target config.json names now. Without it a job keeps the one it had
   job t3 status [<job>]          the job's attempts, or every job's open ones, and what to do about each
   job t3 beat <token>            keep the lease fresh while attempts are open; `bind` starts it by itself
   job t3 roles                   what each role may write and needs, and how each limit on it holds
@@ -3936,6 +3937,26 @@ def t3_next(job):
     return [f"DONE {stage}"]
 
 
+def cmd_t3_retarget(job, agent):
+    """Give one of the job's roles the target config.json names now. A retry keeps the old one until someone asks."""
+    require_t3_lease()
+    require(agent in [a for a in t3_stage_agents(job)], f"{job['id']} is in {job['stage']}, which doesn't start {agent}")
+    require(not [a for a in open_attempts(job) if a["agent"] == agent], f"{agent} has an attempt at work: see job t3 status {job['id']}")
+    old = t3_target(job, agent)
+    if agent in AGENT_MODELS:
+        job.get("t3_targets", {}).pop(agent, None)
+    else:
+        job["agents"].get("t3", {}).pop(agent.removeprefix("reviewer-"), None)
+    new = t3_target(job, agent)
+    problem = t3.target_problem(t3_catalog(), new)
+    require(not problem, f"{agent} keeps {old['target']}: {problem and problem[1]}")
+    keep_t3_target(job, agent, new)
+    _queued.setdefault(job["id"], []).append({"event": "attempt", "agent": agent, "status": "retargeted", "from": old, "to": new})
+    save(job)
+    show = lambda t: f"{t['target']} ({t['providerInstanceId']} / {t['model']} {json.dumps(t['options'])})"
+    print(f"{job['id']}: {agent} runs on {show(new)}" + (", as before" if new == old else f" from now on, not {show(old)}"))
+
+
 def cmd_t3_next(job):
     require_t3_lease()
     lines = t3_next(sync(job))
@@ -4128,8 +4149,10 @@ def cmd_t3_update(job, a, data):
     t3.check_whole(data)
     report = t3.read_report(data)
     require(a["thread"], f"{a['id']} isn't tied to a task yet: use job t3 bind")
-    if report["task"] == a["id"] and report["thread"] in (None, a["thread"]):  # the end of T3's long ids, for short
-        report.update(task=a["task"], thread=a["thread"])
+    if report["task"] == a["id"]:  # the end of T3's long ids, for short
+        report["task"] = a["task"]
+    if report["thread"] is None and report["task"] and report["task"] == a["task"]:
+        report["thread"] = a["thread"]
     require(report["thread"] == a["thread"] and (report["task"] in (None, a["task"]) or a["task"] is None),
             f"that result is of another task than {a['id']}'s")
     a["task"] = a["task"] or report["task"]  # bound from the child's thread, which doesn't name the task
@@ -4370,6 +4393,8 @@ def cmd_t3(args):
     elif len(args) == 3 and args[0] == "discard":
         job = resolve(args[1])
         cmd_t3_discard(job, find_attempt(job, args[2]), sys.stdin.read())
+    elif len(args) == 3 and args[0] == "retarget":
+        cmd_t3_retarget(resolve(args[1]), args[2])
     elif len(args) == 3 and args[0] == "cleanup":
         job = resolve(args[1])
         cmd_t3_cleanup(job, find_attempt(job, args[2]))

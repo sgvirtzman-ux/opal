@@ -14,7 +14,7 @@ It also adds two harmless probes for a T3 child to use: the skill
 `probe/mcp_server.py`, a stdio MCP server with one tool, `opal_echo`.
 
 Its config.json has T3 targets for every role: Claude Opus 5.6 for the pipeline
-roles and the UI reviewer, GPT-6.2 Sol for the other reviewers. `--update` copies this checkout's factory
+roles and the UX and UI reviewers, GPT-6.2 Sol for the other reviewers. `--update` copies this checkout's factory
 into a fixture made earlier, and commits and pushes it.
 
 Never point it at a folder that exists, but for --update: it refuses one.
@@ -173,7 +173,8 @@ def install(folder, git_mode):
     config["concurrency"] = 20  # seeded jobs hold a slot each
     config["t3_targets"] = TARGETS
     config["t3_default_reviewer"] = "sol"
-    config["surface_reviewers"]["ui"]["ui"] = {"model": "sonnet", "t3": "opus"}  # a browser on each provider
+    # agent-browser keeps its session locks in the home folder, which Codex's sandbox can't write to.
+    config["surface_reviewers"]["ui"] = {r: {"model": "sonnet", "t3": "opus"} for r in ("ux", "ui")}
     config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder", "approver")}
     if git_mode:
         config["codehost"] = {"type": "git"}
