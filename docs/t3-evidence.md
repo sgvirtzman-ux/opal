@@ -81,9 +81,43 @@ T3 server has not been tested.
 | Project skills | from `.claude/skills` | from `.agents/skills` |
 | T3's own MCP tools | available | available |
 
+## The factory-t3 skill, live
+
+Each run was one request to a fresh coordinator session, which found the skill and
+followed it. Coordinators: Claude Sonnet 5.6 and Codex GPT-6.1 Terra. "Sol" is
+GPT-6.2 Sol, and every reported model matched the one asked for.
+
+| Job | Coordinator | What ran | Outcome |
+| --- | --- | --- | --- |
+| 003-gamma, planted bug | Claude | code, silent-failures, security and db on Sol, in parallel | `CHANGES` on the bug. Two verdicts were refused over a byte-order mark (fixed since) |
+| 003-delta, planted bug | Codex | code on Sol | `CHANGES`, taken on the retry. Job back to `build` |
+| 004-epsilon, correct | Claude | the same four lenses, then the approver on Sol | all `PASS`, `APPROVE`, and Opal merged PR #26 |
+| 004-zeta, correct | Codex | code and silent-failures on Sol, stopped, started again, then the approver | `PASS`, `APPROVE`. The merge needed the network, see below |
+| 005-eta, a page | Claude | code on Sol, UI on Opus 5.6, UX on Sol | UI looked at the page and passed. UX was blocked, see below |
+| 006-iota, 005-theta | Claude, Codex | spec writer on Opus 5.6 | accepted, and stopped at `build` |
+
+What these runs showed beyond the scripted tests:
+
+- **Windows PowerShell writes a byte-order mark** in front of a child's file. Opal
+  now reads UTF-8 with or without one, and UTF-16.
+- **A cancel can come too late.** In the stop test both children had finished
+  first. Opal recorded them as `cancelled` and used neither result.
+- **Codex can't run `agent-browser` in `auto`.** The tool keeps its session locks
+  in the home folder, which the sandbox can't write to:
+  `Failed to open session lock ... Access is denied. (os error 5)`. Give the UI and
+  UX lenses a Claude target, or open that folder in Codex's own settings.
+- **A Codex coordinator has no network in `auto`.** Reviews and specs work, with a
+  warning that the ticket couldn't be checked. `job merge` stopped in `merging` with
+  nothing merged. Run again from a shell with network, it merged PR #25.
+- **T3's request ids don't outlive a provider session.** The id T3 puts in a
+  child's name changed when a coordinator's session was new. `job t3` looks for a
+  child by the attempt's id before it starts another.
+
 ## Not tested yet
 
 - A builder on Codex: commit, fetch and push need escalation there.
 - Claude Code's builder Stop hook in a T3 child.
 - The intake guard as a live hook.
+- A child that waits for an approval in a live review round, and a cancel that
+  stops a reviewer at work.
 - A restart of the T3 server, and a coordinator taking over from another in T3.

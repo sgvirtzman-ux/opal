@@ -212,6 +212,7 @@ def main():
     if args.update:
         if not (folder / "probe/mcp_server.py").exists():
             sys.exit(f"make_fixture: {folder} isn't a fixture")
+        git(folder, "pull", "-q", "--ff-only", "origin", "main")  # the factory's own merges move it
         old = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
         install(folder, old["codehost"]["type"] == "git")
         if not subprocess.run(["git", "-C", str(folder), "status", "--porcelain"], capture_output=True, text=True,
