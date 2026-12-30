@@ -121,6 +121,13 @@ r = f.act(COORD, "t3", "status", j)
 check("status says who answers it", "the operator answers it in T3 Code" in r.stdout, r.stdout)
 update(j, c, c.result("running", hasPendingQuestion=True)); check("so is waiting for an answer", state(j, c) == "waiting-input")
 update(j, c, c.result("running")); check("and then it runs again", state(j, c) == "launched")
+cut = c.result("completed", "gpt-6.2-sol"); cut.pop("executedModel")
+r = update(j, c, cut)
+check("a result with a field left out is refused, not read as T3 saying nothing", r.returncode == 1 and "executedModel" in r.stderr
+      and state(j, c) == "launched", said(r))
+r = update(j, c, {"content": [{"type": "text", "text": json.dumps(c.result("running", hasPendingQuestion=True))}]})
+s1 = state(j, c); r = update(j, c, {"content": [], "structuredContent": c.result("running")})
+check("a result still in its tool envelope is unwrapped", (s1, state(j, c)) == ("waiting-input", "launched"), said(r))
 r = update(j, c, c.result("completed", hasPendingChildRuns=True, workState="waiting_for_children"))
 check("a turn that ended with work still going isn't a completion", state(j, c) == "launched", said(r))
 r = finish(j, c, executed=None)
@@ -144,12 +151,26 @@ import t3
 check("a dated model name is its model's, another is not", t3.model_check("claude-haiku-5-5", "claude-haiku-5-5-20261001") == "match"
       and t3.model_check("gpt-6", "gpt-6-luna") == "mismatch" and t3.model_check("gpt-6", None) == "unverified")
 
+# ---- How a shell writes text ----------------------------------------------------------
+for n, name, data, ok in [(21, "UTF-8 with a byte-order mark, as Windows PowerShell writes it", b"\xef\xbb\xbf" + PASS.replace("\n", "\r\n").encode(), True),
+                          (22, "UTF-16, as its `>` does", PASS.encode("utf-16"), True), (23, "bytes that aren't UTF-8", b"VERDICT: PASS\n\x93x\x94\n", False)]:
+    jid = gated(f, str(n)); kid = launch(f, jid, "reviewer-code")
+    (f.dir(jid) / "attempts" / kid.id / "review-code.md").write_bytes(data)
+    mark = "\ufeff" if ok else ""  # the coordinator's shell does the same to the result it passes on
+    r = f.act(COORD, "t3", "update", jid, kid.id, stdin=mark + json.dumps(kid.result("completed", "gpt-6.2-sol")))
+    put = f.dir(jid) / "round-1/review-code.md"
+    check(f"a review in {name} is {'taken as plain UTF-8' if ok else 'refused, saying so'}",
+          (state(jid, kid) == "completed" and put.read_bytes() == PASS.encode() and f.state(jid)["reviews"] == {"code": "PASS"}) if ok
+          else state(jid, kid) == "failed" and "UTF-8" in r.stdout and not put.exists(), said(r))
+
 # ---- Nothing usable -------------------------------------------------------------------
 j5 = jobs[7]
 c5 = launch(f, j5, "reviewer-code")
 r = update(j5, c5, c5.result("completed", "gpt-6.2-sol", "All good!"))
 check("completed by T3 with no review file is a failed attempt", state(j5, c5) == "failed" and "no review-code.md" in r.stdout, said(r))
 c5 = launch(f, j5, "reviewer-code")
+check("the next try's brief says why the last one wasn't accepted", "wasn't accepted: it wrote no review-code.md"
+      in (f.dir(j5) / "attempts" / c5.id / "brief.md").read_text(encoding="utf-8"))
 r = finish(j5, c5, text="Looks fine\n")
 check("so is a file with no verdict line, and it isn't put in place", state(j5, c5) == "failed" and f.state(j5)["reviews"] == {"code": "pending"}, said(r))
 r = f.act(COORD, "t3", "dispatch", j5, "reviewer-code")

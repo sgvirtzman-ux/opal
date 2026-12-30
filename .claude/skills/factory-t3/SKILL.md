@@ -31,8 +31,8 @@ a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
    project's own folder, not in a new worktree.
 2. `job lease take --no-watch --t3`. If it refuses, tell the user its message
    and stop.
-3. Call the T3 tool `orchestrator_capabilities`. Pass its result, whole and
-   unchanged, on stdin to `job t3 catalog`. When it asks for a search, call the
+3. Call the T3 tool `orchestrator_capabilities`. Pass its result on stdin to
+   `job t3 catalog`. When it asks for a search, call the
    tool again with that `search`, and pass that result to
    `job t3 catalog --search <term>`. If you don't have the tool, say that T3
    Code's MCP server isn't connected to this session, run `job lease release`
@@ -40,9 +40,19 @@ a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
 4. `job t3 status`. Settle every open attempt it lists, as **Recovering** says,
    before you start anything new.
 
-To pass a tool's result on stdin, write it to a file in your temporary folder
-and redirect the file. Leave out nothing but the text in `summary`, which you
-may cut to its first line.
+To pass a tool's result on stdin, write it to a JSON file in your temporary
+folder and redirect the file. Copy every value exactly as the tool gave it,
+`null` included, and never fill in one yourself. You need only copy:
+
+- from `orchestrator_capabilities`: `features`, `inheritedProviderInstanceId`,
+  `runtimeMode`, and in `providers` the ones `t3_targets` in `config.json`
+  names, each with all of its fields but only the models the targets name
+- from `delegate_task`: `taskId`, `childThreadId`, `status`,
+  `providerInstanceId`, `model`
+- from `task_status`: `taskId`, `childThreadId`, `status`, `workState`,
+  `hasPendingChildRuns`, `providerInstanceId`, `model`, `executedModel`,
+  `pendingApproval`, `hasPendingQuestion`, and the first line of `summary`
+- from `t3_thread_read`: `thread` and `recentRuns`
 
 ## Moving a job
 
