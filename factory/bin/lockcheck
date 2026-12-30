@@ -1,0 +1,123 @@
+#!/bin/sh
+''':'
+# Start with the first Python 3.10+ on PATH: python3, or python or py on Windows.
+for p in python3 python py; do
+  "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec "$p" "$0" "$@"
+done
+echo "factory: needs Python 3.10 or later on PATH, as python3, python or py" >&2
+exit 1
+'''
+__doc__ = """Did an edit to the agent files touch a part the eval loop must not change?
+
+Usage:
+  lockcheck <before> <after>   compare two folders that each hold .claude/agents/
+  lockcheck --ref <git-ref>    compare that ref with the working tree this script is in
+
+In .claude/agents/*.md, the lines from `<!-- eval:locked id=<id> -->` to
+`<!-- /eval:locked -->` are locked, and so is the frontmatter. Prints a line for
+each problem and exits 1 when a locked block changed, went missing or was added,
+a marker is malformed (unclosed, nested, a duplicate id), the frontmatter
+differs, or an agent file was added or removed. Exits 0 when none did, whatever
+else changed, and 2 when it couldn't compare. Line endings don't count.
+
+Only the eval loop runs this. People change the locked parts through ordinary
+jobs and reviews, so the gate doesn't.
+"""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+for _stream in (sys.stdout, sys.stderr):  # Windows gives pipes its ANSI code page
+    if _stream is not None:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parents[2]
+AGENTS = ".claude/agents"
+OPEN = re.compile(r"<!-- eval:locked id=([a-z0-9-]+) -->")
+CLOSE = "<!-- /eval:locked -->"
+
+
+def die(msg):
+    print(f"lockcheck: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def from_folder(folder):
+    """{file: its bytes} for the agent files in a folder that holds .claude/agents/, subfolders included: Claude Code
+    reads those too."""
+    agents = Path(folder) / AGENTS
+    if not agents.is_dir():
+        die(f"no {AGENTS}/ in {folder}")
+    return {p.relative_to(agents).as_posix(): p.read_bytes() for p in agents.rglob("*.md")}
+
+
+def from_ref(ref):
+    """The same, as the git ref has them."""
+    def git(*args):
+        res = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+        if res.returncode != 0:
+            die(f"`git {' '.join(args)}` failed: {res.stderr.decode('utf-8', 'replace').strip()}")
+        return res.stdout
+
+    paths = git("ls-tree", "-r", "--name-only", "-z", "--end-of-options", ref, f"{AGENTS}/").decode("utf-8").split("\0")
+    found = {p.removeprefix(f"{AGENTS}/"): git("cat-file", "blob", f"{ref}:./{p}") for p in paths if p.endswith(".md")}
+    return found or die(f"no {AGENTS}/*.md at {ref}")
+
+
+def parse(data):
+    """An agent file's frontmatter, its locked blocks as {id: text}, and what's wrong with its markers."""
+    lines = data.decode("utf-8", "surrogateescape").replace("\r\n", "\n").split("\n")
+    end = lines.index("---", 1) if lines[0] == "---" and "---" in lines[1:] else -1
+    blocks, wrong, current = {}, [], None
+    for n, line in enumerate(lines[end + 1:], end + 2):
+        opened = OPEN.fullmatch(line)
+        if opened:
+            if current:
+                wrong.append(f"line {n}: block {opened[1]} opens inside block {current}")
+            if opened[1] in blocks:
+                wrong.append(f"line {n}: block {opened[1]} is there twice")
+            current = opened[1]
+            blocks[current] = []
+        elif line == CLOSE:
+            if not current:
+                wrong.append(f"line {n}: closes a block that isn't open")
+            current = None
+        elif "eval:locked" in line:
+            wrong.append(f"line {n}: not a marker as they are written: {line.strip()}")
+        elif current:
+            blocks[current].append(line)
+    if current:
+        wrong.append(f"block {current} is never closed")
+    return lines[:end + 1], blocks, wrong
+
+
+def compare(before, after):
+    """Every problem, as a line that names the file and, where there is one, the block."""
+    out = []
+    for name in sorted(before.keys() | after.keys()):
+        if name not in after or name not in before:
+            out.append(f"{name}: the file was {'added' if name in after else 'removed'}")
+            continue
+        (old_front, old, old_wrong), (front, new, wrong) = parse(before[name]), parse(after[name])
+        out += [f"{name} (before): {w}" for w in old_wrong] + [f"{name}: {w}" for w in wrong]
+        if front != old_front:
+            out.append(f"{name}: the frontmatter changed")
+        for block in sorted(old.keys() | new.keys()):
+            if old.get(block) != new.get(block):
+                what = "is missing" if block not in new else "was added" if block not in old else "changed"
+                out.append(f"{name}: locked block {block} {what}")
+    return out
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1].startswith("-"):
+        die(__doc__.strip())
+    problems = compare(*((from_ref(argv[1]), from_folder(ROOT)) if argv[0] == "--ref" else map(from_folder, argv)))
+    print("\n".join(problems) or "lockcheck: nothing locked changed")
+    sys.exit(1 if problems else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

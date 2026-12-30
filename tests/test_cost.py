@@ -12,7 +12,10 @@ or a bad first line counts toward no job while `sync`, `route` and `summary` sti
 work. A malformed usage row or a line that isn't UTF-8 is skipped and the rest
 counted; a transcript whose prompt isn't UTF-8 or text, or that can't be opened,
 counts toward no job; each such transcript gets one warning per command. When the
-estimate itself fails, the command goes on and the job keeps its figures."""
+estimate itself fails, the command goes on and the job keeps its figures.
+`usage_by_agent` splits the same figures by the agent each transcript's sidecar
+names, and its parts add up to the job's. Once Claude Code deletes a transcript,
+the job's own copy counts instead."""
 import importlib.machinery, importlib.util, json, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import FAKE_BIN, Checks, workdir
@@ -30,14 +33,15 @@ state.write_text(json.dumps({"issues": {n: {"title": t, "body": "b", "author": "
                                             "state": "OPEN", "comments": []}
                                         for n, t in {"1": "Counted job", "2": "Other job",
                                                      "3": "Attachment job", "4": "Malformed job",
-                                                     "5": "Failed estimate job"}.items()}}))
+                                                     "5": "Failed estimate job",
+                                                     "6": "Agents job"}.items()}}))
 log.write_text("")
 
 
 def patch(cfg):
     cfg["tracker"] = {"type": "github"}; cfg["codehost"] = {"type": "git"}
     cfg["prices_usd_per_mtok"] = PRICES
-    cfg["concurrency"] = 5  # one slot for each issue above
+    cfg["concurrency"] = 6  # one slot for each issue above
 
 
 f = Factory("cost", patch, {"PATH": f"{FAKE_BIN}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_STATE": str(state),
@@ -393,5 +397,80 @@ check("(o) ...a job with no tokens shows its cost alone and adds 0 to the total"
       "$0.06" in row(r.stdout, b) and "tokens" not in row(r.stdout, b)
       and r.stdout.strip().splitlines()[-1:] == ["total 4.0k tokens / $0.12 (API-equivalent, factory agents only)"],
       r.stdout)
+
+# ================= (p) usage_by_agent ==================
+print("--- usage per agent")
+j = f.job("create", "6").stdout.strip()
+summary = f.job("summary", j).stdout
+
+
+def spawned(name, sidecar, *entries, start="2026-12-01T10:00:00.000Z", end="2026-12-01T10:01:30.400Z"):
+    """A transcript for j that runs from start to end, and beside it a .meta.json with this text (None: no file)."""
+    plant("session-9", name, [{**attachment("queued"), "timestamp": start}, prompt(j), *entries,
+                              {"type": "system", "timestamp": end}])
+    if sidecar is not None:
+        agent_path("session-9", name).with_suffix(".meta.json").write_text(sidecar)
+
+
+def meta(agent):
+    return json.dumps({"agentType": agent, "description": "x"})
+
+
+# Costs that don't come out to the cent: model-a output at $15 per million.
+spawned("p1", meta("intake"), reply("p1", 100))                                    # 100 tokens, $0.0015
+spawned("p2", meta("builder"), reply("p2", 333))                                   # 333 tokens, $0.004995
+spawned("p3", meta("builder"), reply("p3", 2000), end="2026-12-01T11:00:00Z")      # 2,000 tokens, $0.03, an hour
+spawned("p4", meta("reviewer-code"), reply("p4", 1000))                            # 1,000 tokens, $0.015
+spawned("p5", meta("reviewer-silent-failures"), reply("p5", 500), {"type": "assistant", "message": {
+    "id": "p5u", "model": "model-unpriced", "usage": {"output_tokens": 40}}})      # 540 tokens, $0.0075
+f.job("sync", j)
+s = f.state(j)
+by = s["usage_by_agent"]
+sums = lambda s: (sum(u["tokens"] for u in s["usage_by_agent"].values()),
+                  round(sum(u["cost_usd"] for u in s["usage_by_agent"].values()), 2))
+check("(p) usage_by_agent has intake, the builder and both reviewers, each with its own spawns, tokens, cost and seconds",
+      by == {"intake": {"spawns": 1, "tokens": 100, "cost_usd": 0.0015, "seconds": 90},
+             "builder": {"spawns": 2, "tokens": 2333, "cost_usd": 0.034995, "seconds": 3690},
+             "reviewer-code": {"spawns": 1, "tokens": 1000, "cost_usd": 0.015, "seconds": 90},
+             "reviewer-silent-failures": {"spawns": 1, "tokens": 540, "cost_usd": 0.0075, "seconds": 90}}, by)
+check("(p) ...and the parts add up to the job's totals",
+      sums(s) == (s["tokens"], s["cost_usd"]) == (3973, 0.06), (sums(s), s["tokens"], s["cost_usd"]))
+for n, sidecar in enumerate((None, "not json", "[]", "{}", '{"agentType": 7}', meta("general-purpose"))):
+    spawned(f"q{n}", sidecar, reply(f"q{n}", 100), start="whenever", end="2026-12-01T10:00:00")
+r = f.job("sync", j)
+s = f.state(j)
+check("(p) a transcript whose agent can't be told, or isn't the factory's, counts under unknown; one with no usable "
+      "times adds no seconds; the parts still add up",
+      s["usage_by_agent"].pop("unknown") == {"spawns": 6, "tokens": 600, "cost_usd": 0.009, "seconds": 0}
+      and s["usage_by_agent"] == by and f.state(j)["tokens"] == 4573 and sums(f.state(j)) == (4573, f.state(j)["cost_usd"]),
+      f.state(j))
+check("(p) job summary shows the totals as before, nothing per agent",
+      re.sub(r"\s+", " ", f.job("summary", j).stdout.splitlines()[1]) == re.sub(r"\s+", " ", summary.splitlines()[1]).replace(
+          "0 tokens / $0.00", "4.6k tokens / $0.07"), f.job("summary", j).stdout)
+
+# ================= (q) transcripts Claude Code has deleted ==================
+print("--- transcripts deleted since")
+before = {k: f.state(j)[k] for k in ("tokens", "cost_usd", "usage_by_agent")}
+(f.dir(j) / "intake.md").write_text("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- asked\n\n"
+                                    "## Questions\n1. Which?\n")
+f.job("advance", j, "needs-info")  # it waits, so its transcripts are kept
+f.job("sync", j)
+check("(q) while Claude Code still has them, the kept copies aren't counted as well",
+      {k: f.state(j)[k] for k in before} == before, f.state(j))
+for path in (PROJECT / "session-9" / "subagents").iterdir():  # Claude Code's cleanup, but for the intake's
+    if "p1" not in path.name:
+        path.unlink()
+r = f.job("sync", j)
+check("(q) once it has deleted them, the copies count: the same tokens, cost and usage per agent",
+      {k: f.state(j)[k] for k in before} == before, (f.state(j), before))
+copy = f.dir(j) / "transcripts" / "agent-p3.jsonl.gz"  # the builder's second: 2,000 tokens, $0.03
+for what, data in (("cut off", copy.read_bytes()[:-20]), ("not gzip", b"nothing"), ("garbled", copy.read_bytes()[:12] + b"\xff" * 40)):
+    whole = copy.read_bytes()
+    copy.write_bytes(data)
+    r = f.job("sync", j, ok=False)
+    copy.write_bytes(whole)
+    check(f"(q) a copy that is {what}: one warning, and the rest still counts",
+          r.returncode == 0 and f.state(j)["tokens"] == before["tokens"] - 2000 and r.stderr.count("agent-p3.jsonl.gz") == 1,
+          (f.state(j)["tokens"], r.stderr))
 
 check.finish()

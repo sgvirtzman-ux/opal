@@ -11,17 +11,21 @@ from pipeline import Factory
 
 check = Checks()
 CORE = {"v", "t", "job", "event", "stage", "round", "cost_usd"}
-EXTRA = {"created": {"issue_ref", "title", "reopen_of", "split_from"}, "baseline": {"gate", "reviews"},
+EXTRA = {"created": {"issue_ref", "title", "reopen_of", "split_from", "intake_sha"}, "baseline": {"gate", "reviews"},
          "gate": {"result", "commit"}, "verdict": {"reviewer", "verdict", "advisory"}, "pr": {"number", "url"},
-         "stage": {"from", "to", "cause", "feedback", "manual", "reason"}}
-# Every top-level key factory/bin/job sets in job.json before the event log; the log adds none.
+         "stage": {"from", "to", "cause", "feedback", "manual", "reason", "base_sha"},
+         "outcome": {"label", "source"}, "reverted": {"sha"}}
+# Every top-level key factory/bin/job sets in job.json; the log adds none.
 JOB_KEYS = {"id", "issue", "issue_ref", "title", "issue_url", "pr_title_prefix", "pr_link_line", "pr", "pr_url",
             "branch", "repo", "worktree", "stage", "round", "round_limit", "intake", "agents", "gate", "reviews",
             "cost_usd", "tokens", "started", "ended", "reopened", "reopen_of", "refiled_from", "split_from", "split_issues",
             "ticket", "ticket_ref", "ticket_url", "parent", "issue_author", "deliverable", "pushed_head", "merge_sync",
             "merge_submitted", "deliveries", "worktree_left", "put_back", "repo_label", "parked",
-            "accept_posted", "splits_noted"}
+            "accept_posted", "splits_noted", "intake_sha", "intake_dirty", "base_sha", "provenance", "reference_patch", "reference_patch_reason", "usage_by_agent", "escalated_head",
+            "merged_head", "changed_since_escalation", "reopened_by", "outcome",
+            "merged_commits", "reverted"}
 T = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+OUTCOME = ("outcome", None, None)  # as moves() gives it: a finished job's label, after its stage line
 TORN = b'{"v":1,"t":"2026-'
 SQL = {"01-add-column.sql": "BEGIN;\nALTER TABLE notary ADD COLUMN region text;\nCOMMIT;\n",
        "02-rollback.sql": "ALTER TABLE notary DROP COLUMN region;\n"}
@@ -201,7 +205,7 @@ g.job("advance", a, "approve")
 (g.dir(a) / "decision.md").write_text("APPROVE\n\n## Summary\n- meets the spec\n\n## Why\nGood.\n")
 _, e = logged(g, a, "merge", a)
 check("9. job merge: approve → merging, then the automatic merging → merged, with no manual",
-      moves(e) == [("stage", "approve", "merging"), ("stage", "merging", "merged")] and "manual" not in e[1]
+      moves(e) == [("stage", "approve", "merging"), ("stage", "merging", "merged"), OUTCOME] and "manual" not in e[1]
       and g.state(a)["stage"] == "merged", e)
 
 data, ev, st = raw(g, a), events(g, a), g.state(a)
@@ -265,7 +269,7 @@ check("8. a commit after approval, then job merge → cause off-gated-commit",
       moves(e) == [("stage", "approve", "merging"), ("stage", "merging", "needs-human")]
       and e[1].get("cause") == "off-gated-commit" and "Nothing was synced" in (g.dir(j) / "decision.md").read_text(), e)
 r, e = logged(g, j, "merged", j)
-check("9. job merged: a stage line with manual true",
+check("9. job merged: a stage line with manual true, and no outcome line, since the escalated job's PR never merged",
       moves(e) == [("stage", "needs-human", "merged")] and e[0].get("manual") is True, (e, r.stderr))
 
 j = g.to_handoff_ready("6", "Moves in the merge gate", "c6.txt")
@@ -291,7 +295,7 @@ check("8. decision.md ESCALATE, then approve → needs-human → cause approver"
       moves(e) == [("stage", "approve", "needs-human")] and e[0].get("cause") == "approver", e)
 _, e = logged(g, j, "reject", j, stdin="Not now.\n")
 check("9. job reject: a stage line to rejected with no cause, feedback or manual",
-      moves(e) == [("stage", "needs-human", "rejected")] and set(e[0]) == CORE | {"from", "to"}, e)
+      moves(e) == [("stage", "needs-human", "rejected"), OUTCOME] and set(e[0]) == CORE | {"from", "to"}, e)
 
 j = g.to_handoff_ready("8", "Conflict", "c8.txt")
 g.team_commit_on_main("c8.txt")
@@ -340,7 +344,7 @@ check("files job merge: approve → merging → handoff",
       moves(e) == [("stage", "approve", "merging"), ("stage", "merging", "handoff")], e)
 _, e = logged(g, j, "delivered", j)
 check("9. job delivered: a stage line with manual true",
-      moves(e) == [("stage", "handoff", "delivered")] and e[0].get("manual") is True, e)
+      moves(e) == [("stage", "handoff", "delivered"), OUTCOME] and e[0].get("manual") is True, e)
 
 j = g.to_files_approved("10", "Feedback from the ticket", SQL)
 g.job("merge", j)
