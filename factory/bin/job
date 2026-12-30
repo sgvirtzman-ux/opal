@@ -138,6 +138,7 @@ Usage:
                                  --search adds the result of a search for a model a shortened list left out
   job t3 check [<job>]           whether every agent the job's stage starts has a T3 target that can run;
                                  without a job, every role in config.json. Exits 1 naming each that can't
+  job t3 roles                   what each role may write and needs, and how each limit on it holds
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
   job check-tracker              check the tracker's and the code host's settings, on Jira with
@@ -3689,6 +3690,8 @@ def cmd_t3(args):
         cmd_t3_check()
     elif len(args) == 2 and args[0] == "check":
         cmd_t3_check(resolve(args[1]))
+    elif args == ["roles"]:
+        print(t3.matrix())
     else:
         die(f"bad arguments: t3 {' '.join(args)}\n\n{__doc__.strip()}")
 
