@@ -3897,7 +3897,7 @@ def failed_tries(job, agent):
 def start_line(job, agent):
     """The `next` line for an agent that has to run: a blocked one first needs a person to put something right."""
     mine = [a for a in job.get("attempts", []) if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"])]
-    if mine and mine[-1]["state"] == "blocked":
+    if mine and mine[-1]["state"] == "blocked" and t3_target(job, agent) == mine[-1]["target"]:  # not since `retarget`
         return (f"STOP {agent} was blocked: {mine[-1]['why']}. Once that is put right, start it again with "
                 f"`job t3 dispatch {job['id']} {agent}`")
     return f"DISPATCH {agent}"
