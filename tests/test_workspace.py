@@ -93,6 +93,32 @@ r = job("spawned", j1, "intake")
 check("job spawned in a workspace folder that isn't a git repo: no factory commit, and no warning",
       st(j1)["provenance"][0]["factory_commit"] is st(j1)["provenance"][0]["factory_dirty"] is None
       and st(j1)["provenance"][0]["agent_sha256"] and not r.stderr, (r.stderr, st(j1)["provenance"]))
+def read_by_intake():
+    """The two maps of the last intake spawn, or None when its provenance record and its event differ."""
+    rec, ev = st(j1)["provenance"][-1], json.loads((jd(j1) / "events.jsonl").read_text().splitlines()[-1])
+    maps = [(x["intake_sha"], x["intake_dirty"]) for x in (rec, ev)]
+    return maps[0] if ev["event"] == "spawn" and maps[0] == maps[1] else None
+clean = dict.fromkeys(REPOS, False)
+check("an intake spawn has both maps too, with every configured repo", read_by_intake() == (heads, clean), st(j1)["provenance"])
+git("commit", "-q", "--allow-empty", "-m", "moved on", cwd=wsroot / "repo-b")
+moved = {**heads, "repo-b": git("rev-parse", "HEAD", cwd=wsroot / "repo-b").strip()}
+job("spawned", j1, "intake")
+check("a commit in one repo, then another intake spawn: only that repo's intake_sha differs",
+      moved != heads and read_by_intake() == (moved, clean), st(j1)["provenance"])
+(wsroot / "repo-c/README.md").write_text("edited\n")
+job("spawned", j1, "intake")
+check("a tracked change in one repo: only that repo's intake_dirty is true",
+      read_by_intake() == (moved, {**clean, "repo-c": True}), st(j1)["provenance"])
+git("checkout", "-q", "README.md", cwd=wsroot / "repo-c")
+(wsroot / "repo-a/.git").rename(wsroot / "repo-a/.git-away")
+r = job("spawned", j1, "intake")
+(wsroot / "repo-a/.git-away").rename(wsroot / "repo-a/.git")
+check("a repo git can't read: a warning, and null for that repo alone",
+      f"job: warning: {j1}: eval data: " in r.stderr and read_by_intake() == ({**moved, "repo-a": None}, {**clean, "repo-a": None}),
+      (r.stderr, st(j1)["provenance"][-1]))
+check("the top-level maps are still the ones from job create",
+      (st(j1)["intake_sha"], st(j1)["intake_dirty"]) == (heads, clean), st(j1))
+git("reset", "-q", "--hard", heads["repo-b"], cwd=wsroot / "repo-b")
 r = job("header", j1)
 check("header before intake: no repo yet, job folder present",
       f"Job: {j1}. Job folder: {jd(j1)}/. Workspace: {wsroot}." in r.stdout and "Repo: not chosen yet" in r.stdout
