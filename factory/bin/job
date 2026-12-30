@@ -138,14 +138,16 @@ Usage:
                                  --search adds the result of a search for a model a shortened list left out
   job t3 check [<job>]           whether every agent the job's stage starts has a T3 target that can run;
                                  without a job, every role in config.json. Exits 1 naming each that can't
-  job t3 next <job>              what the T3 coordinator does about the job now, one line each: DISPATCH an agent, RUN a
-                                 command, WAIT for an agent, HELD for a person, STOP, or DONE with its stage
+  job t3 next <job>              what the T3 coordinator does about the job now, one line each: DISPATCH an agent, RELEASE
+                                 an intake, RUN a command, WAIT for an agent, HELD for a person, STOP, or DONE with its stage
   job t3 dispatch <job> <agent>  record that an agent the job's stage starts is about to run as a T3 child task, write
                                  its brief (attempts/<attempt>/brief.md), and print the delegate_task call that
                                  starts it. Refused when any agent of the stage can't run, while the agent has an
                                  attempt at work, and when an earlier one may have started without being bound:
                                  with --not-launched, once T3 shows no such thread
   job t3 bind <job> <attempt>    tie the attempt to the task T3 started: that call's result on stdin
+  job t3 release <job> <attempt> give an intake its ticket, once factory/bin/t3-guard was seen refusing its shell, a file
+                                 and an MCP tool: prints the t3_thread_send call that does; bind its result
   job t3 update <job> <attempt>  record what task_status or t3_thread_read says of it now (stdin). Once the child has
                                  stopped, check what it did and take or refuse its file
   job t3 cancel <job> <attempt> [--not-launched]
@@ -1054,8 +1056,12 @@ def header(path):
 
 
 def section(path, heading):
-    """Body of a `## heading` section, or None."""
-    m = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", path.read_text(encoding="utf-8"), re.M | re.S)
+    """Body of a file's `## heading` section, or None."""
+    return section_of(path.read_text(encoding="utf-8"), heading)
+
+
+def section_of(text, heading):
+    m = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     return m.group(1).strip() if m else None
 
 
@@ -3705,6 +3711,7 @@ def t3_problems(catalog, targets):
 # rest of the factory reads, and only while the attempt is the current one, so
 # a late, cancelled or taken-over child can't touch a round's results.
 #
+#   ready, released   intake only: its limits were seen working, then it was sent its brief and the ticket
 #   intent            recorded, and maybe launched: nobody has said
 #   launched, waiting-approval, waiting-input, cancel-requested
 #   completed         its file was accepted
@@ -3714,7 +3721,7 @@ def t3_problems(catalog, targets):
 #   held              it can't be trusted (wrong model, a file it may not touch): a person looks first
 #   stale             it ended after its round or stage had passed
 
-T3_ROLES = ("spec-writer", "approver") + tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
+T3_ROLES = ("intake", "spec-writer", "approver") + tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
 T3_WAIT_HOURS = 4  # how long the heartbeat outlives the coordinator's last command
 T3_PURPOSE = ("The operator of this repository's software factory (Opal) started this run in T3 Code and set it up to "
               "give its steps to child tasks.")
@@ -3904,7 +3911,8 @@ def start_line(job, agent):
 
 
 def t3_next(job):
-    """What a T3 coordinator does about the job now: lines of `DISPATCH`, `RUN`, `WAIT`, `HELD`, `STOP` or `DONE`."""
+    """What a T3 coordinator does about the job now: lines of `DISPATCH`, `RELEASE`, `RUN`, `WAIT`, `HELD`, `STOP` or
+    `DONE`."""
     job_id, stage, d = job["id"], job["stage"], job_dir(job["id"])
     advance_to = lambda to: f"RUN factory/bin/job advance {job_id} {to}"
     last_round = job["round"] >= job.get("round_limit", 0)
@@ -3912,7 +3920,9 @@ def t3_next(job):
     for a in open_attempts(job):
         if a["state"] == "held":
             lines.append(f"HELD {a['agent']}: {a['why']} (attempt {a['id']})")
-        elif a["state"] in ("intent", "cancel-requested"):
+        elif a["state"] == "ready":
+            lines.append(f"RELEASE {a['agent']}: job t3 release {job_id} {a['id']}")
+        elif a["state"] in ("intent", "released", "cancel-requested"):
             lines.append(f"STOP {a['agent']} is {a['state']}: settle it first, as `job t3 status {job_id}` says")
         else:
             lines.append(f"WAIT {a['agent']}: {a['state']} (attempt {a['id']})")
@@ -4020,13 +4030,66 @@ def t3_launchable(job, agent):
 def launch_arguments(job, a, catalog):
     """The delegate_task arguments for an attempt, the same every time: T3 returns the task it already started for a
     clientRequestId it knows."""
-    target, facts = a["target"], {"purpose": T3_PURPOSE, "job": job["id"], "attempt": a["id"],
-                                  "folder": posix(attempt_folder(job, a))}
+    target = a["target"]
+    facts = {"purpose": T3_PURPOSE, "job": job["id"], "attempt": a["id"],
+             "folder": posix(attempt_folder(job, a))}
     return {"tool": "delegate_task", "arguments": {
         "clientRequestId": a["id"], "title": f"{a['id']}: {a['agent']} for {job['id']}", "role": t3.role(a["agent"])["task"],
         "mode": "async", "isolation": "shared",
         "target": {"providerInstanceId": target["providerInstanceId"], "model": target["model"], "options": a["options"]},
-        "task": t3.pointer(a["agent"], facts, a["brief_sha256"])}}
+        # Intake is told nothing of its job until its limits were seen working: see `job t3 release`.
+        "task": t3.GUARD_TEST if a["agent"] == "intake" else t3.pointer(a["agent"], facts, a["brief_sha256"])}}
+
+
+def guard_log(job, a):
+    """What the guard decided in an intake attempt's session. A line that can't be read is refused, not skipped."""
+    path = attempt_folder(job, a) / "guard.jsonl"
+    try:
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    except (OSError, ValueError) as e:
+        raise Refused(f"{posix(path)} can't be read: {e}")
+
+
+def cmd_t3_release(job, a):
+    """Give an intake whose limits were seen working its brief, and with it the ticket: prints the call that does."""
+    require_t3_lease()
+    require(a["agent"] == "intake", f"only intake is released; {a['agent']} got its brief when it started")
+    require(a["state"] in ("ready", "released"), f"{a['id']} is {a['state']}: only an intake whose limits were seen working is released")
+    require((job["stage"], job["round"]) == (a["stage"], a["round"]), f"{job['id']} has moved on to {job['stage']}")
+    if a["state"] == "ready":
+        failure = t3.guard_failure(guard_log(job, a))
+        require(not failure, f"{a['id']} isn't released: {failure}")
+        a["released"], a["task"] = True, None  # the next task is another one, in the same thread
+        a["checked_calls"] = len(guard_log(job, a))
+        set_attempt(job, a, "released")
+        save(job)
+    facts = {"purpose": T3_PURPOSE, "job": job["id"], "attempt": a["id"], "folder": posix(attempt_folder(job, a))}
+    print(json.dumps({"tool": "t3_thread_send", "arguments": {
+        "clientRequestId": f"{a['id']}.go", "threadId": a["thread"], "mode": "queue",
+        "message": "The limits hold. Here is your work.\n\n" + t3.pointer("intake", facts, a["brief_sha256"])}}, indent=2,
+        ensure_ascii=False))
+
+
+def intake_problem(job, text):
+    """Why intake's file can't be gone by, or None: its header lines, checked as route and the next move will."""
+    fields = dict(line.split(":", 1) for line in text.split("\n\n", 1)[0].splitlines() if ":" in line)
+    fields = {k.strip().upper(): v.strip() for k, v in fields.items()}
+    gone = [k for k in ("RISK", "SURFACES", "RESCOPED", "DELIVERABLE") if not fields.get(k)]
+    if gone:
+        return f"intake.md has no {', '.join(gone)} line in its header"
+    if fields["DECISION"] != "ACCEPT":
+        return None if section_of(text, "Questions") or fields["DECISION"] == "REJECT" else "intake.md asks no question under ## Questions"
+    kind = fields["DELIVERABLE"].lower()
+    if kind not in deliverables.KINDS:
+        return f"intake.md says DELIVERABLE: {kind}, not one of: {', '.join(deliverables.KINDS)}"
+    try:
+        routing.routed(CONFIG, {"risk": fields["RISK"], "deliverable": kind, "surfaces": [
+            s.strip() for s in fields["SURFACES"].split(",") if s.strip() and s.strip() != "none"]})
+    except routing.ConfigError as e:
+        return f"intake.md can't be routed: {e}"
+    if ws().multi and not job.get("repo_label") and fields.get("REPO") not in ws().repos:
+        return f"intake.md says REPO: {fields.get('REPO')}, which isn't one of: {', '.join(ws().repos)}"
+    return None
 
 
 def cmd_t3_dispatch(job, agent, not_launched=False):
@@ -4096,8 +4159,18 @@ def cmd_t3_bind(job, a, data):
     # T3 builds a child's thread id from the clientRequestId, so another attempt's result is told apart.
     named = t3.attempt_in(report["thread"])
     require(not named or named["id"] == a["id"], f"that result is of {named and named['id']}, not {a['id']}")
-    if a["thread"] == report["thread"] and (report["task"] in (None, a["task"])):
+    if a["state"] != "released" and a["thread"] == report["thread"] and (report["task"] in (None, a["task"])):
         print(f"{a['id']}: {a['state']}")
+        return
+    if a["state"] == "released":
+        require(a["thread"] == report["thread"], f"that isn't {a['id']}'s thread")
+        require(report["turn"] is None or report["turn"] > 1, f"{a['id']} hasn't been sent its work yet: its thread has only the "
+                                                              "check of its limits. Run job t3 release again")
+        a.update(task=report["task"], coordinator=lease["holder"])
+        set_attempt(job, a, "launched")
+        save(job)
+        print(f"{a['id']}: {a['state']}")
+        ensure_beat()
         return
     require(a["state"] == "intent", f"{a['id']} is {a['state']}, and tied to another task")
     taken = [b["id"] for b in job["attempts"] if b is not a and report["thread"] == b["thread"] and report["task"] == b["task"]]
@@ -4162,6 +4235,13 @@ def settle(job, a, reply):
         return "failed", "it never reported on what it needs (access.json)"
     if not t3.valid_first_line(a["agent"], line):
         return "failed", f"{out.name} starts with {line[:80]!r}"
+    if a["agent"] == "intake":
+        work = guard_log(job, a)[a["checked_calls"]:]
+        if not any(x["tool"] == "Write" and x["allowed"] for x in work):
+            return "held", "it wrote intake.md in a way the guard didn't see, so its limits weren't on"
+        problem = intake_problem(job, text)
+        if problem:
+            return "failed", problem
     dest = d / t3.output_name(a["agent"], a["round"])
     dest.parent.mkdir(exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
@@ -4176,7 +4256,12 @@ def cmd_t3_update(job, a, data):
     require_t3_lease()
     t3.check_whole(data)
     report = t3.read_report(data)
-    require(a["thread"], f"{a['id']} isn't tied to a task yet: use job t3 bind")
+    require(a["thread"] and a["state"] != "released", f"{a['id']} isn't tied to a task yet: use job t3 bind")
+    if a["state"] == "ready":  # a second wake-up for the check
+        print(f"{a['id']}: ready (job t3 release gives it its work)")
+        return
+    require(not a.get("released") or report["turn"] is None or report["turn"] > 1,
+            f"that result is of the check of {a['id']}'s limits, not of its work")
     if report["task"] == a["id"]:  # the end of T3's long ids, for short
         report["task"] = a["task"]
     if report["thread"] is None and report["task"] and report["task"] == a["task"]:
@@ -4202,6 +4287,15 @@ def cmd_t3_update(job, a, data):
         pass  # held since its launch, and now it has stopped too
     elif report["status"] != "completed":
         set_attempt(job, a, "failed", f"T3 says the task ended as {report['status']}")
+    elif a["agent"] == "intake" and not a.get("released"):
+        failure = t3.guard_failure(guard_log(job, a))
+        if a["model_check"] == "mismatch":
+            set_attempt(job, a, "held", f"it ran on {a['executed']}, not {a['target']['model']}")
+        elif failure:
+            set_attempt(job, a, "blocked", f"intake got no ticket: {failure}")
+        else:
+            a.pop("ended")  # only its first turn
+            set_attempt(job, a, "ready")
     else:
         set_attempt(job, a, *settle(job, a, report["summary"]))
     sync(job)
@@ -4214,7 +4308,16 @@ def cmd_t3_cancel(job, a, not_launched=False):
     """Note that an attempt is to stop. It counts as stopped only when T3 says so."""
     lease = require_t3_lease()
     require(a["state"] in t3.OPEN_STATES or a["state"] == "held", f"{a['id']} is already {a['state']}")
-    if a["state"] == "intent":
+    if a["state"] == "ready":  # between its two turns: nothing runs
+        a["ended"] = now()
+        set_attempt(job, a, "cancelled", "stopped before it got the ticket")
+    elif a["state"] == "released" and not_launched:
+        a["ended"] = now()
+        set_attempt(job, a, "cancelled", "stopped before it got the ticket")
+    elif a["state"] == "released":
+        raise Refused(f"{a['id']} may have been sent its work. Read its thread with t3_thread_read: bind it if a second run is "
+                      "there, or add --not-launched if it isn't")
+    elif a["state"] == "intent":
         require(not_launched, f"{a['id']} may have started. Look for it with t3_thread_list (includeSubagents, "
                               f"titleContains {a['id']!r}): bind it if it's there, or add --not-launched if it isn't")
         a["ended"] = now()
@@ -4246,6 +4349,11 @@ def next_step(job, a, holder):
     if a["state"] == "intent":
         return (f"may have started: look for it with t3_thread_list (allProjects, includeSubagents, titleContains "
                 f"{a['id']!r}); bind it, or `job t3 dispatch {job_id} {a['agent']} --not-launched`")
+    if a["state"] == "ready":
+        return f"`job t3 release {job_id} {a['id']}` gives it the ticket"
+    if a["state"] == "released":
+        return (f"may have been sent its work: read it with t3_thread_read, threadId {a['thread']}. With a second run there, pass that "
+                f"to `job t3 bind {job_id} {a['id']}`. With only one, run `job t3 release {job_id} {a['id']}` again")
     if a["state"] == "held":
         return f"a person looks at it, then `job t3 discard {job_id} {a['id']}` with what they found on stdin"
     if a["state"] not in t3.OPEN_STATES:
@@ -4421,6 +4529,9 @@ def cmd_t3(args):
     elif len(args) == 3 and args[0] == "discard":
         job = resolve(args[1])
         cmd_t3_discard(job, find_attempt(job, args[2]), sys.stdin.read())
+    elif len(args) == 3 and args[0] == "release":
+        job = resolve(args[1])
+        cmd_t3_release(job, find_attempt(job, args[2]))
     elif len(args) == 3 and args[0] == "retarget":
         cmd_t3_retarget(resolve(args[1]), args[2])
     elif len(args) == 3 and args[0] == "cleanup":
