@@ -163,6 +163,10 @@ def install_list():
     return re.search(r"^## 1\. Copy.*?^```\n(.*?)^```", text, re.S | re.M).group(1).split()
 
 
+def scripts():
+    return [n for n in install_list() if n.startswith("factory/bin/")] + ["factory/checks.sh"]
+
+
 def install(folder, git_mode):
     for name in install_list():
         dest = folder / name
@@ -170,6 +174,8 @@ def install(folder, git_mode):
         dest.write_bytes((REPO / name).read_bytes().replace(b"\r\n", b"\n") if b"\0" not in (REPO / name).read_bytes()
                          else (REPO / name).read_bytes())
     write(folder, "factory/checks.sh", CHECKS)
+    for name in scripts():
+        (folder / name).chmod(0o755)
     config = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
     config["protected_paths"].append("factory/reference.json")
     config["concurrency"] = 20  # seeded jobs hold a slot each
@@ -186,7 +192,7 @@ def install(folder, git_mode):
 
 def commit(folder, message):
     git(folder, "add", "-A")
-    git(folder, "update-index", "--chmod=+x", *[n for n in install_list() if n.startswith("factory/bin/")], "factory/checks.sh")
+    git(folder, "update-index", "--chmod=+x", *scripts())  # Windows has no such bit to pick up
     git(folder, "commit", "-q", "-m", message)
 
 
