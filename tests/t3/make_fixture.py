@@ -175,9 +175,10 @@ def install(folder, git_mode):
     config["concurrency"] = 20  # seeded jobs hold a slot each
     config["t3_targets"] = TARGETS
     config["t3_default_reviewer"] = "sol"
-Its config.json has T3 targets for every role: Claude Opus 5.6 for intake, spec,
-build and the UX and UI reviewers, GPT-6.2 Sol for the other reviewers and, with
-more effort, the approver. `--update` copies this checkout's factory
+    # agent-browser keeps its session locks in the home folder, which Codex's sandbox can't write to.
+    config["surface_reviewers"]["ui"] = {r: {"model": "sonnet", "t3": "opus"} for r in ("ux", "ui")}
+    config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder")}
+    config["agent_models"]["approver"] = {"t3": "sol-approver"}
     if git_mode:
         config["codehost"] = {"type": "git"}
     write(folder, "factory/config.json", json.dumps(config, indent=2) + "\n")
@@ -207,6 +208,10 @@ def main():
             sys.exit(f"make_fixture: {folder} isn't a fixture")
         old = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
         install(folder, old["codehost"]["type"] == "git")
+        if not subprocess.run(["git", "-C", str(folder), "status", "--porcelain"], capture_output=True, text=True,
+                              encoding="utf-8", check=True).stdout.strip():
+            print("nothing to update")
+            return
         commit(folder, "Update the factory")
         git(folder, "push", "-q", "origin", "main")
         return
