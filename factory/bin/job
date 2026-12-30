@@ -141,8 +141,8 @@ Usage:
   job t3 next <job>              what the T3 coordinator does about the job now, one line each: DISPATCH an agent, RELEASE
                                  an intake, RUN a command, WAIT for an agent, HELD for a person, STOP, or DONE with its stage
   job t3 dispatch <job> <agent>  record that an agent the job's stage starts is about to run as a T3 child task, write
-                                 its brief (attempts/<attempt>/brief.md), and print the delegate_task call that
-                                 starts it. Refused when any agent of the stage can't run, while the agent has an
+                                 its brief (attempts/<attempt>/brief.md), and print the T3 call that starts it: a new
+                                 task, or for a builder's next round a follow-up in its thread (--fresh: a new task). Refused when any agent of the stage can't run, while the agent has an
                                  attempt at work, and when an earlier one may have started without being bound:
                                  with --not-launched, once T3 shows no such thread
   job t3 bind <job> <attempt>    tie the attempt to the task T3 started: that call's result on stdin
@@ -2243,6 +2243,26 @@ def require_legal(job, stage, reviewer_failed=False):
             f"{job['id']}: {old} → {stage} is not a legal transition")
 
 
+def built_head(job):
+    """The commit a finished build is at, pushed and clean, or None for a files-only job; refuses a build that isn't
+    ready for the gate."""
+    require(not git(job, "status", "--porcelain").stdout.strip(), "the worktree has uncommitted changes")
+    if deliverables.has_files(job):
+        wrong = deliverables.problems(deliverables.folder(job_dir(job["id"])), CONFIG)
+        require(not wrong, "the deliverables aren't ready: " + "; ".join(wrong))
+    ahead = int(git(job, "rev-list", "--count", f"origin/{base(job)}..HEAD").stdout)
+    if not deliverables.has_code(job):
+        require(ahead == 0, f"{job['branch']} has {ahead} commit(s), but this job's deliverable is files only")
+        return None
+    require(ahead > 0, f"{job['branch']} has no commits on top of origin/{base(job)}")
+    git(job, "fetch", "origin", job["branch"], check=False)
+    head = git(job, "rev-parse", "HEAD").stdout.strip()
+    res = git(job, "rev-parse", f"origin/{job['branch']}", check=False)
+    remote = res.stdout.strip() if res.returncode == 0 else ""
+    require(head == remote, f"{job['branch']} isn't pushed: local {head[:7]}, origin {remote[:7] or 'missing'}")
+    return head
+
+
 def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
     old = job["stage"]
     require_legal(job, stage, reviewer_failed)
@@ -2421,22 +2441,10 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
     elif old == "build" and stage == "gate":
         status = first_line(d / "build.md")
         require(status == "STATUS: READY", f"build.md starts with {status!r}, not STATUS: READY")
-        require(not git(job, "status", "--porcelain").stdout.strip(), "the worktree has uncommitted changes")
-        if deliverables.has_files(job):
-            wrong = deliverables.problems(deliverables.folder(d), CONFIG)
-            require(not wrong, "the deliverables aren't ready: " + "; ".join(wrong))
-        ahead = int(git(job, "rev-list", "--count", f"origin/{base(job)}..HEAD").stdout)
-        if not deliverables.has_code(job):  # files only: nothing to push, no PR
-            require(ahead == 0, f"{job['branch']} has {ahead} commit(s), but this job's deliverable is files only")
-            keep_round_copy(job, "build.md")
-            return finish(job, stage)
-        require(ahead > 0, f"{job['branch']} has no commits on top of origin/{base(job)}")
-        git(job, "fetch", "origin", job["branch"], check=False)
-        head = git(job, "rev-parse", "HEAD").stdout.strip()
-        res = git(job, "rev-parse", f"origin/{job['branch']}", check=False)
-        remote = res.stdout.strip() if res.returncode == 0 else ""
-        require(head == remote, f"{job['branch']} isn't pushed: local {head[:7]}, origin {remote[:7] or 'missing'}")
+        head = built_head(job)
         keep_round_copy(job, "build.md")
+        if head is None:  # files only: nothing to push, no PR
+            return finish(job, stage)
         job["pushed_head"] = head
         if not job["pr"]:  # GitHub: the first build opens the draft PR; git: no PR
             prefix = job.get("pr_title_prefix", "")
@@ -3721,7 +3729,6 @@ def t3_problems(catalog, targets):
 #   held              it can't be trusted (wrong model, a file it may not touch): a person looks first
 #   stale             it ended after its round or stage had passed
 
-T3_ROLES = ("intake", "spec-writer", "approver") + tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
 T3_WAIT_HOURS = 4  # how long the heartbeat outlives the coordinator's last command
 T3_PURPOSE = ("The operator of this repository's software factory (Opal) started this run in T3 Code and set it up to "
               "give its steps to child tasks.")
@@ -3850,6 +3857,63 @@ def cmd_t3_cleanup(job, a):
     print(f"{a['id']}: session {session} closed, port {a['port']} free")
 
 
+def branch_on_origin(job):
+    """How the job's branch stands against origin: {"unpushed", "missing", "unfetched"}. Refuses when origin has
+    commits this worktree doesn't: whoever pushed them, a build on top would fork the branch."""
+    branch = job["branch"]
+    listed = git(job, "ls-remote", "origin", f"refs/heads/{branch}", check=False)
+    if listed.returncode:
+        return {"unpushed": None, "missing": None, "unfetched": " ".join(listed.stderr.split())[:200]}
+    if not listed.stdout.strip():
+        return {"unpushed": int(git(job, "rev-list", "--count", f"origin/{base(job)}..HEAD").stdout), "missing": True, "unfetched": None}
+    git(job, "fetch", "origin", branch)
+    remote = listed.stdout.split()[0]
+    require(git(job, "merge-base", "--is-ancestor", remote, "HEAD", check=False).returncode == 0,
+            f"{job['id']}: origin has {branch} at {remote[:7]}, with commits this worktree doesn't have. Nothing was started: "
+            "ask the user whose they are")
+    return {"unpushed": int(git(job, "rev-list", "--count", f"{remote}..HEAD").stdout), "missing": False, "unfetched": None}
+
+
+def builder_notes(job):
+    """What this build round is for, and what an earlier try left behind."""
+    d, n = job_dir(job["id"]), job["round"]
+    notes = [f"- Build round {n}."]
+    if deliverables.has_code(job):
+        at = branch_on_origin(job)
+        done = int(git(job, "rev-list", "--count", f"origin/{base(job)}..HEAD").stdout)
+        if done:
+            notes.append(f"- The branch has {done} commit(s) already. Read them with `git log origin/{base(job)}..HEAD` before you "
+                         "start, and don't do the same work again.")
+        if at["unfetched"]:
+            notes.append(f"- Opal couldn't read origin ({at['unfetched']}): check what is pushed before you push.")
+        elif at["unpushed"]:
+            notes.append(f"- {at['unpushed']} of them aren't on origin yet: an earlier push was refused or cut off. Push them.")
+    else:
+        notes.append("- This job delivers files only: change nothing in the worktree, and commit and push nothing.")
+    before = d / f"round-{n - 1}"
+    if (before / "checks.md").exists() and header(before / "checks.md").get("GATE") == "FAIL":
+        notes.append(f"- Round {n - 1}'s gate failed: read {posix(before)}/checks.md and checks.log, and fix the cause.")
+    reviews = {p.stem.removeprefix("review-"): first_line(p) for p in sorted(before.glob("review-*.md"))}
+    names = advisory(job) if job["agents"] else []
+    asked = [f"{posix(before)}/review-{r}.md" for r, line in reviews.items() if line == "VERDICT: CHANGES" and r not in names]
+    if asked:
+        notes.append(f"- Address every finding in: {', '.join(asked)}.")
+    feedback = max(d.glob("feedback-*.md"), key=lambda p: p.stat().st_mtime, default=None)
+    if feedback and (d / "decision.md").exists() and feedback.stat().st_mtime > (d / "decision.md").stat().st_mtime:
+        notes.append(f"- The operator's feedback comes before the reviews and the spec: read {posix(feedback)}.")
+    if (d / "build.md").exists():
+        notes.append(f"- The build notes so far are in {posix(d / 'build.md')}: keep their Log, and add this round to it.")
+    return notes
+
+
+def role_needs(job, agent):
+    """What the agent checks it has. A files-only job pushes nothing."""
+    wanted = t3.needs(CONFIG, agent)
+    if not deliverables.has_code(job):
+        wanted["cli"] = [c for c in wanted["cli"] if c != "git push"]
+    return wanted
+
+
 def attempt_purpose_note(job, agent):
     """What this role needs to know beyond the header."""
     names, notes, d = advisory(job) if job["agents"] else [], [], job_dir(job["id"])
@@ -3859,6 +3923,8 @@ def attempt_purpose_note(job, agent):
         if feedback and spec:  # needs-decision → spec keeps the spec the operator saw as spec-<m>.md
             notes.append(f"- The operator sent the spec back: read {posix(feedback)} and the earlier {posix(spec)}, and write "
                          "a new spec.")
+    if agent == "builder":
+        notes += builder_notes(job)
     if agent == "approver":
         notes.append(f"- PR: {'#' + str(job['pr']) if job['pr'] else 'none'}. Final round: {job['round']}.")
         notes.append(f"- {spec_approval_line(job)}")
@@ -3875,11 +3941,6 @@ def require_t3_result(job):
     if lease.get("execution") == "t3" and lease["holder"] == session_id() and job["stage"] != "review" and agents:
         require(current_attempt(job, agents[0]), f"{job['id']}: {agents[0]} has no accepted result for {job['stage']} round "
                                                  f"{job['round']}: run job t3 next {job['id']}")
-
-
-def t3_supported(agent):
-    """Whether this version runs the role through T3. A reviewer the project added counts as a plain one."""
-    return agent in T3_ROLES or agent.startswith("reviewer-") and agent not in t3.ROLES
 
 
 def current_attempt(job, agent):
@@ -3928,10 +3989,6 @@ def t3_next(job):
             lines.append(f"WAIT {a['agent']}: {a['state']} (attempt {a['id']})")
     busy = {a["agent"] for a in open_attempts(job)}
     due = [a for a in t3_stage_agents(job) if a not in busy]
-    unsupported = [a for a in t3_stage_agents(job) if not t3_supported(a)]
-    if unsupported:
-        return lines + [f"STOP {job_id} is in {stage}: {', '.join(unsupported)} can't run through T3 Code yet. Go on with "
-                        "a native run (`job lease take --native`)"]
     left = leftover_server(job)
     if left:
         return lines + [f"RUN factory/bin/job t3 cleanup {job_id} {left['id']}"]
@@ -4006,9 +4063,6 @@ def t3_launchable(job, agent):
     """Refuse a role this job can't start on T3 now, before anything is recorded."""
     due = t3_stage_agents(job)
     require(agent in due, f"{job['id']} is in {job['stage']}, which starts {', '.join(due) or 'no agent'}, not {agent}")
-    unsupported = [a for a in due if not t3_supported(a)]
-    require(not unsupported, f"{job['id']} is held in {job['stage']}: {', '.join(unsupported)} can't run through T3 Code "
-                             "yet. Nothing was started. Finish the stage with a native run (`job lease take --native`)")
     catalog, targets = t3_catalog(), {a: t3_target(job, a) for a in due}
     lines = t3_problems(catalog, targets)  # every role the stage starts, so a round never begins with one it can't finish
     require(not lines, f"{job['id']} is held in {job['stage']}, and nothing was started:\n" + "\n".join(lines))
@@ -4033,6 +4087,11 @@ def launch_arguments(job, a, catalog):
     target = a["target"]
     facts = {"purpose": T3_PURPOSE, "job": job["id"], "attempt": a["id"],
              "folder": posix(attempt_folder(job, a))}
+    if a.get("continues"):
+        return {"tool": "t3_thread_send", "arguments": {
+            "clientRequestId": a["id"], "threadId": a["continues"], "mode": "queue",
+            "message": f"There is more to do on the job you built. This is attempt {a['id']}, with a new brief: its commit, output "
+                       "file and task replace the earlier one's.\n\n" + t3.pointer(a["agent"], facts, a["brief_sha256"])}}
     return {"tool": "delegate_task", "arguments": {
         "clientRequestId": a["id"], "title": f"{a['id']}: {a['agent']} for {job['id']}", "role": t3.role(a["agent"])["task"],
         "mode": "async", "isolation": "shared",
@@ -4059,7 +4118,7 @@ def cmd_t3_release(job, a):
     if a["state"] == "ready":
         failure = t3.guard_failure(guard_log(job, a))
         require(not failure, f"{a['id']} isn't released: {failure}")
-        a["released"], a["task"] = True, None  # the next task is another one, in the same thread
+        a["released"], a["task"], a["turn"] = True, None, 2  # the next task is another one, in the same thread
         a["checked_calls"] = len(guard_log(job, a))
         set_attempt(job, a, "released")
         save(job)
@@ -4092,8 +4151,26 @@ def intake_problem(job, text):
     return None
 
 
-def cmd_t3_dispatch(job, agent, not_launched=False):
-    """Record that a role is about to start, and print the delegate_task call that starts it."""
+def thread_to_continue(job, last, target, holder):
+    """The builder's last attempt, when its thread can take the next round: it stopped by itself, on the same target,
+    and this coordinator started it. Its session knows the code; a cancelled or doubted one starts fresh."""
+    ok = (last and last["agent"] == "builder" and last["state"] in ("completed", "failed", "blocked") and not last.get("discarded")
+          and last["thread"] and last["target"] == target and last["coordinator"] == holder)
+    return last if ok else None
+
+
+def where_launched(a):
+    """How to find out whether an attempt nobody bound was launched."""
+    if a.get("continues"):
+        return (f"read thread {a['continues']} with t3_thread_read. If it has a run {a['turn']} or later, it was launched: pass that "
+                "result to `job t3 bind`. If not, it wasn't")
+    return (f"call t3_thread_list with allProjects and includeSubagents true and titleContains {a['id']!r}. If it lists a "
+            "thread, it was launched: read it with t3_thread_read and pass the result to `job t3 bind`. If it lists none, it wasn't")
+
+
+def cmd_t3_dispatch(job, agent, not_launched=False, fresh=False):
+    """Record that a role is about to start, and print the T3 call that starts it: a new child task, or for a builder
+    that has worked on the job before, a follow-up in its thread. fresh: a new child all the same."""
     lease = require_t3_lease()
     sync(job)
     catalog, targets = t3_launchable(job, agent)
@@ -4102,11 +4179,9 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
     if last and last["state"] == "intent":
         # Launched and never bound, or never launched: only T3 knows, and a second launch would be a second agent.
         same = last["coordinator"] == lease["holder"]
-        require(not_launched, f"{agent} has an attempt that may have started: {last['id']}. Call t3_thread_list with "
-                              f"allProjects and includeSubagents true and titleContains {last['id']!r}. If it lists a thread, "
-                              "read it with t3_thread_read and pass the result to `job t3 bind`. If it lists none, run "
-                              f"`job t3 dispatch {job['id']} {agent} --not-launched`")
-        if same:
+        require(not_launched, f"{agent} has an attempt that may have started: {last['id']}. To find out, {where_launched(last)}: "
+                              f"run `job t3 dispatch {job['id']} {agent} --not-launched`")
+        if same and not fresh:
             print(json.dumps(launch_arguments(job, last, catalog), indent=2, ensure_ascii=False))
             return
         last["ended"] = now()
@@ -4129,11 +4204,16 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
 
     target, state = targets[agent], worktree_state(job)
     what = t3.role(agent)
+    if what["commits"]:
+        require(state and state["branch"] == job["branch"], f"{job['id']}: the worktree is on {state and state['branch']!r}, not {job['branch']}")
+    earlier = None if fresh else thread_to_continue(job, last, target, lease["holder"])
     a = {"id": f"opal.{job['id']}.{agent}.r{job['round']}.a{len(mine) + 1}.{os.urandom(3).hex()}", "agent": agent,
          "stage": job["stage"], "round": job["round"], "n": len(mine) + 1, "state": "intent", "created": now(), "t": now(),
          "coordinator": lease["holder"], "target": target, "options": t3.request_options(catalog, target),
          "task": None, "thread": None, "executed": None, "model_check": "unverified",
-         "commit": state["head"] if state else None, "port": agent_port(job, agent)}
+         "commit": state["head"] if state else None, "port": agent_port(job, agent), "turn": earlier.get("turn", 1) + 1 if earlier else 1}
+    if earlier:
+        a["continues"] = earlier["thread"]
     if not what["commits"]:
         require(not state or not state["status"], f"{job['id']}: the worktree has uncommitted changes:\n{state and state['status']}")
     folder = attempt_folder(job, a)
@@ -4142,7 +4222,7 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
     text = t3.brief(agent, (ROOT / ".claude" / "agents" / f"{agent}.md").read_text(encoding="utf-8"), {
         "header": header_line(job), "attempt": a["id"], "job": job["id"], "round": job["round"], "commit": a["commit"],
         "folder": posix(folder), "output": posix(attempt_output(job, a)), "port": agent_port(job, agent),
-        "purpose": T3_PURPOSE, "refused": last["why"] if failed_tries(job, agent) else None, "note": attempt_purpose_note(job, agent)}, t3.needs(CONFIG, agent))
+        "purpose": T3_PURPOSE, "refused": last["why"] if failed_tries(job, agent) else None, "note": attempt_purpose_note(job, agent)}, role_needs(job, agent))
     (folder / "brief.md").write_text(text, encoding="utf-8", newline="\n")
     a["brief_sha256"] = t3.digest(folder / "brief.md")
     keep_t3_target(job, agent, target)
@@ -4157,14 +4237,19 @@ def cmd_t3_bind(job, a, data):
     lease, report = require_t3_lease(), t3.read_report(data)
     require(report["thread"], "that result names no child thread")
     # T3 builds a child's thread id from the clientRequestId, so another attempt's result is told apart.
-    named = t3.attempt_in(report["thread"])
+    if a.get("continues"):
+        require(report["thread"] == a["continues"], f"that isn't the thread {a['id']} was sent to")
+        require(report["turn"] is None or report["turn"] >= a["turn"], f"{a['id']} isn't in that thread yet: its last run is an "
+                                                                      "earlier attempt's")
+        report.update(provider=report["provider"] or a["target"]["providerInstanceId"], model=report["model"] or a["target"]["model"])
+    named = t3.attempt_in(report["task"] if a.get("continues") else report["thread"])
     require(not named or named["id"] == a["id"], f"that result is of {named and named['id']}, not {a['id']}")
     if a["state"] != "released" and a["thread"] == report["thread"] and (report["task"] in (None, a["task"])):
         print(f"{a['id']}: {a['state']}")
         return
     if a["state"] == "released":
         require(a["thread"] == report["thread"], f"that isn't {a['id']}'s thread")
-        require(report["turn"] is None or report["turn"] > 1, f"{a['id']} hasn't been sent its work yet: its thread has only the "
+        require(report["turn"] is None or report["turn"] >= a["turn"], f"{a['id']} hasn't been sent its work yet: its thread has only the "
                                                               "check of its limits. Run job t3 release again")
         a.update(task=report["task"], coordinator=lease["holder"])
         set_attempt(job, a, "launched")
@@ -4198,7 +4283,7 @@ def settle(job, a, reply):
         return "held", f"it ran on {a['executed']}, not {a['target']['model']}"
     wrong = []
     published = {t3.output_name(b["agent"], b["round"]): b["output_sha256"] for b in job["attempts"] if b.get("output_sha256")}
-    changes = t3.changed_files(before["files"], t3.job_files(d), published, ("deliverables/",) if what["commits"] else ())
+    changes = t3.changed_files(before["files"], t3.job_files(d), published, ("deliverables/",) if what["commits"] and deliverables.has_files(job) else ())
     wrong += [f"the job folder: {c}" for c in changes]
     wrong += [f"its own folder: {s} isn't its output" for s in t3.attempt_strays(folder, out.name)]
     if t3.factory_files(ROOT) != before["factory"]:
@@ -4208,9 +4293,13 @@ def settle(job, a, reply):
     state = worktree_state(job)
     if not what["commits"] and state != before["worktree"]:
         wrong.append(f"the worktree: it was {before['worktree']}, and is {state}")
+    if what["commits"] and (state["branch"] != before["worktree"]["branch"]
+                            or git(job, "merge-base", "--is-ancestor", before["worktree"]["head"], "HEAD", check=False).returncode):
+        wrong.append(f"the branch: it was {before['worktree']['branch']} at {before['worktree']['head'][:7]}, and is {state['branch']!r} at "
+                     f"{state['head'][:7]}, without that commit")
     if wrong:
         return "held", "something changed that this role may not change: " + "; ".join(wrong)
-    wanted = t3.needs(CONFIG, a["agent"])
+    wanted = role_needs(job, a["agent"])
     try:
         access = json.loads(t3.plain_text((folder / "access.json").read_bytes()))
     except FileNotFoundError:
@@ -4242,6 +4331,11 @@ def settle(job, a, reply):
         problem = intake_problem(job, text)
         if problem:
             return "failed", problem
+    if what["commits"] and line == "STATUS: READY":
+        try:
+            built_head(job)
+        except Refused as e:
+            return "failed", f"build.md says READY, but {e}"
     dest = d / t3.output_name(a["agent"], a["round"])
     dest.parent.mkdir(exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
@@ -4260,8 +4354,10 @@ def cmd_t3_update(job, a, data):
     if a["state"] == "ready":  # a second wake-up for the check
         print(f"{a['id']}: ready (job t3 release gives it its work)")
         return
-    require(not a.get("released") or report["turn"] is None or report["turn"] > 1,
-            f"that result is of the check of {a['id']}'s limits, not of its work")
+    require(report["turn"] is None or report["turn"] >= a.get("turn", 1),
+            f"that result is of an earlier turn in the thread (for an intake, the check of its limits), not of {a['id']}'s work")
+    if report["turn"]:
+        a["turn"] = report["turn"]
     if report["task"] == a["id"]:  # the end of T3's long ids, for short
         report["task"] = a["task"]
     if report["thread"] is None and report["task"] and report["task"] == a["task"]:
@@ -4318,8 +4414,7 @@ def cmd_t3_cancel(job, a, not_launched=False):
         raise Refused(f"{a['id']} may have been sent its work. Read its thread with t3_thread_read: bind it if a second run is "
                       "there, or add --not-launched if it isn't")
     elif a["state"] == "intent":
-        require(not_launched, f"{a['id']} may have started. Look for it with t3_thread_list (includeSubagents, "
-                              f"titleContains {a['id']!r}): bind it if it's there, or add --not-launched if it isn't")
+        require(not_launched, f"{a['id']} may have started. To find out, {where_launched(a)}: add --not-launched")
         a["ended"] = now()
         set_attempt(job, a, "cancelled", "never launched")
     else:
@@ -4347,8 +4442,8 @@ def next_step(job, a, holder):
     """What the coordinator does about an attempt, in one line."""
     job_id, mine = job["id"], a["coordinator"] == holder
     if a["state"] == "intent":
-        return (f"may have started: look for it with t3_thread_list (allProjects, includeSubagents, titleContains "
-                f"{a['id']!r}); bind it, or `job t3 dispatch {job_id} {a['agent']} --not-launched`")
+        return (f"may have started. To find out, {where_launched(a)}: run `job t3 dispatch {job_id} {a['agent']} "
+                "--not-launched`")
     if a["state"] == "ready":
         return f"`job t3 release {job_id} {a['id']}` gives it the ticket"
     if a["state"] == "released":
@@ -4518,8 +4613,8 @@ def cmd_t3(args):
         cmd_t3_check()
     elif len(args) == 2 and args[0] == "check":
         cmd_t3_check(resolve(args[1]))
-    elif len(args) in (3, 4) and args[0] == "dispatch" and args[3:] in ([], ["--not-launched"]):
-        cmd_t3_dispatch(resolve(args[1]), args[2], not_launched=len(args) == 4)
+    elif len(args) >= 3 and args[0] == "dispatch" and args[3:] in ([], ["--not-launched"], ["--fresh"], ["--not-launched", "--fresh"]):
+        cmd_t3_dispatch(resolve(args[1]), args[2], not_launched="--not-launched" in args, fresh="--fresh" in args)
     elif len(args) == 3 and args[0] in ("bind", "update"):
         job = resolve(args[1])
         (cmd_t3_bind if args[0] == "bind" else cmd_t3_update)(job, find_attempt(job, args[2]), stdin_json())

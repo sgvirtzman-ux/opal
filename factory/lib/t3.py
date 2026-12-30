@@ -552,6 +552,7 @@ def read_report(data):
         run = max(runs, key=lambda r: r.get("ordinal") or 0)
         if run.get("runId") and thread.get("latestRunId") not in (None, run["runId"]):
             raise T3Error("that t3_thread_read result leaves out the thread's latest run: read it again")
+        # Newest first or last, a run that has no ordinal can't be told from an earlier one's.
         return {"task": None, "thread": thread.get("threadId"), "provider": thread.get("providerInstanceId"),
                 "model": run.get("model") or thread.get("model"), "status": run.get("status") or thread.get("status"),
                 "executed": run.get("executedModel"), "turn": run.get("ordinal"),
