@@ -98,7 +98,9 @@ another.
 
 **`failed` or `blocked`.** `next` says whether the agent runs once more. For
 `blocked`, tell the user what was missing first: starting it again before
-that is put right gives the same answer.
+that is put right gives the same answer. A job keeps the targets it began
+with. When the user has changed `config.json` and wants this job to use the new
+target, run `job t3 retarget <job> <agent>`. Never do that on your own.
 
 ## What waits for a person
 
