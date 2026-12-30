@@ -141,6 +141,8 @@ factory/lib/workspace.py
 factory/lib/shell.py
 factory/lib/deliverables.py
 factory/lib/patches.py
+factory/lib/routing.py
+factory/lib/t3.py
 factory/dashboard.html
 factory/floor.html
 factory/floor/tables.js
