@@ -93,7 +93,7 @@ GPT-6.2 Sol, and every reported model matched the one asked for.
 | 003-delta, planted bug | Codex | code on Sol | `CHANGES`, taken on the retry. Job back to `build` |
 | 004-epsilon, correct | Claude | the same four lenses, then the approver on Sol | all `PASS`, `APPROVE`, and Opal merged PR #26 |
 | 004-zeta, correct | Codex | code and silent-failures on Sol, stopped, started again, then the approver | `PASS`, `APPROVE`. The merge needed the network, see below |
-| 005-eta, a page | Claude | code on Sol, UI on Opus 5.6, UX on Sol | UI looked at the page and passed. UX was blocked, see below |
+| 005-eta, a page | Claude | code on Sol, UI on Opus 5.6, UX on Sol | UI looked at the page and passed. UX was blocked, see below. After `job t3 retarget` it passed on Opus 5.6, and the approver ran on Sol |
 | 006-iota, 005-theta | Claude, Codex | spec writer on Opus 5.6 | accepted, and stopped at `build` |
 
 What these runs showed beyond the scripted tests:
