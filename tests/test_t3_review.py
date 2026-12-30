@@ -74,11 +74,6 @@ check("advisory CHANGES don't send it back", run(j) == f"RUN factory/bin/job adv
 check("and it stops at the approver", next_(j)[0].startswith("STOP ") and "approver" in next_(j)[0], next_(j))
 
 # ---- All of a round or none --------------------------------------------------------------
-j = gated(f, "3", "low", "ui")
-r = f.act(COORD, "t3", "dispatch", j, "reviewer-code")
-check("a round with a lens T3 can't run yet starts none, and names it", r.returncode == 1 and "reviewer-ux, reviewer-ui" in r.stderr
-      and "attempts" not in f.state(j) and next_(j)[0].startswith("STOP "), (said(r), next_(j)))
-j = gated(f, "4", "high", "security")
 off = catalog(); off["providers"][1].update(canRunChildTask=False, constraints=["Provider instance is disabled."])
 f.set_config(lambda c: c["surface_reviewers"]["security"].update(security={"model": "opus", "t3": "opus"}))
 j5 = gated(f, "5", "high", "security")

@@ -130,6 +130,11 @@ s1 = state(j, c); r = update(j, c, {"content": [], "structuredContent": c.result
 check("a result still in its tool envelope is unwrapped", (s1, state(j, c)) == ("waiting-input", "launched"), said(r))
 r = update(j, c, c.result("completed", hasPendingChildRuns=True, workState="waiting_for_children"))
 check("a turn that ended with work still going isn't a completion", state(j, c) == "launched", said(r))
+r = update(j, c, dict(c.result("running", pendingApproval={"kind": "command"}), taskId="opal.other", childThreadId=None))
+check("another attempt's short id is refused", r.returncode == 1 and state(j, c) == "launched", said(r))
+short = dict(c.result("running", hasPendingQuestion=True), taskId=c.id); short.pop("childThreadId")
+r = update(j, c, short); check("the attempt's own id stands for T3's long ones", state(j, c) == "waiting-input" and attempt(f, j, c)["task"] == c.task
+                               and attempt(f, j, c)["thread"] == c.thread, said(r))
 r = finish(j, c, executed=None)
 check("a run T3 names no model for is taken as unverified", state(j, c) == "completed" and attempt(f, j, c)["model_check"] == "unverified"
       and "(model unverified)" in r.stdout, said(r))
