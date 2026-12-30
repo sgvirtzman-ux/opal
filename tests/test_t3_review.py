@@ -71,7 +71,7 @@ r = f.act(COORD, "advance", j, "approve")
 check("and can't be moved on early", r.returncode == 1 and f.state(j)["stage"] == "review", said(r))
 verdict(j, kids["security"], "security")
 check("advisory CHANGES don't send it back", run(j) == f"RUN factory/bin/job advance {j} approve")
-check("and it stops at the approver", next_(j)[0].startswith("STOP ") and "approver" in next_(j)[0], next_(j))
+check("and the approver is next", next_(j) == ["DISPATCH approver"], next_(j))
 
 # ---- All of a round or none --------------------------------------------------------------
 off = catalog(); off["providers"][1].update(canRunChildTask=False, constraints=["Provider instance is disabled."])

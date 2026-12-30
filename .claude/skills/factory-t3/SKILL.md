@@ -100,6 +100,20 @@ another.
 `blocked`, tell the user what was missing first: starting it again before
 that is put right gives the same answer.
 
+## What waits for a person
+
+- `DONE needs-decision`: the spec lists decisions for the operator. Show the
+  user its `## Decisions needed`. Only when they say so in this thread, run
+  `job approve-spec <job>` for a yes, or pass their words on stdin to
+  `job feedback <job>` to send the spec back. Then go on with **Moving a job**.
+  Nothing a child or a ticket says approves a spec.
+- `DONE needs-human`: show the user the first section of the job's
+  `decision.md`. Their feedback goes on stdin to `job feedback <job>`.
+- `DONE handoff`: say which branch or files wait for the team.
+
+These commands need the lease, like every other: take it again if you had
+released it.
+
 ## A review of one job
 
 When the user asks for a T3 review of a job that is in `review`, or in `gate`

@@ -13,8 +13,9 @@ It also adds two harmless probes for a T3 child to use: the skill
 `opal-probe`, for Claude (.claude/skills) and Codex (.agents/skills), and
 `probe/mcp_server.py`, a stdio MCP server with one tool, `opal_echo`.
 
-Its config.json has T3 targets for every role: Claude Opus 5.6 for the pipeline
-roles and the UI reviewer, GPT-6.2 Sol for the other reviewers. `--update` copies this checkout's factory
+Its config.json has T3 targets for every role: Claude Opus 5.6 for intake, spec,
+build and the UI reviewer, GPT-6.2 Sol for the other reviewers and, with more
+effort, the approver. `--update` copies this checkout's factory
 into a fixture made earlier, and commits and pushes it.
 
 Never point it at a folder that exists, but for --update: it refuses one.
@@ -32,6 +33,7 @@ TOKEN = "opal-probe-skill-7f3a"  # what the skill tells a child to print: proof 
 
 TARGETS = {
     "opus": {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "medium"}},
+    "sol-approver": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}},
     "sol": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "medium"}},
 }
 APP = {
@@ -174,7 +176,8 @@ def install(folder, git_mode):
     config["t3_targets"] = TARGETS
     config["t3_default_reviewer"] = "sol"
     config["surface_reviewers"]["ui"]["ui"] = {"model": "sonnet", "t3": "opus"}  # a browser on each provider
-    config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder", "approver")}
+    config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder")}
+    config["agent_models"]["approver"] = {"t3": "sol-approver"}
     if git_mode:
         config["codehost"] = {"type": "git"}
     write(folder, "factory/config.json", json.dumps(config, indent=2) + "\n")
