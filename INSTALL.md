@@ -117,6 +117,8 @@ Copy these files to the same paths in the project, unchanged:
 
 ```
 .claude/skills/factory/SKILL.md
+.claude/skills/factory-t3/SKILL.md
+.agents/skills/factory-t3/SKILL.md
 .claude/agents/intake.md
 .claude/agents/spec-writer.md
 .claude/agents/builder.md
