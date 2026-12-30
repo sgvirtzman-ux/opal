@@ -3806,6 +3806,15 @@ def failed_tries(job, agent):
     return n
 
 
+def start_line(job, agent):
+    """The `next` line for an agent that has to run: a blocked one first needs a person to put something right."""
+    mine = [a for a in job.get("attempts", []) if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"])]
+    if mine and mine[-1]["state"] == "blocked":
+        return (f"STOP {agent} was blocked: {mine[-1]['why']}. Once that is put right, start it again with "
+                f"`job t3 dispatch {job['id']} {agent}`")
+    return f"DISPATCH {agent}"
+
+
 def t3_next(job):
     """What a T3 coordinator does about the job now: lines of `DISPATCH`, `RUN`, `WAIT`, `HELD`, `STOP` or `DONE`."""
     job_id, stage, d = job["id"], job["stage"], job_dir(job["id"])
@@ -3828,7 +3837,7 @@ def t3_next(job):
     if stage == "review":
         waiting = [a for a in due if job["reviews"].get(a.removeprefix("reviewer-")) not in ("PASS", "CHANGES")]
         spent = [a for a in waiting if failed_tries(job, a) >= 2]
-        lines += [f"DISPATCH {a}" for a in waiting if a not in spent]
+        lines += [start_line(job, a) for a in waiting if a not in spent]
         if lines:
             return lines
         if spent:
@@ -3844,7 +3853,7 @@ def t3_next(job):
         if not current_attempt(job, agent):
             if failed_tries(job, agent) >= 2:
                 return [f"STOP {agent} ended twice with nothing usable. Look at the attempts in `job t3 status {job_id}`"]
-            return [f"DISPATCH {agent}"]
+            return [start_line(job, agent)]
         line = first_line(d / t3.output_name(agent, job["round"]))
         if stage == "intake":
             to = {"DECISION: ACCEPT": "spec", "DECISION: NEEDS-INFO": "needs-info", "DECISION: REJECT": "rejected"}[line]
