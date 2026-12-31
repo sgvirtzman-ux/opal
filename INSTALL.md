@@ -1193,10 +1193,11 @@ run through T3 Code: start a thread in this folder and ask for the `factory-t3`
 skill. `/factory run` uses Claude Code's own agents." With `execution` set to
 `"t3"`, end it with "and stops unless a native run is asked for."
 
-**Using it.** Ask for the skill in a thread, and name the issues or jobs. It
-doesn't drain the queue by itself:
+**Using it.** Ask for the skill in a thread. Without an issue it works through
+every open ticket in the queue, `concurrency` jobs at a time, and then ends:
 
-- `Use the factory-t3 skill to run issue 12.`
+- `Use the factory-t3 skill to run the factory.`
+- `Use the factory-t3 skill to run issue 12.` It runs that one and no other.
 - `Use the factory-t3 skill to run a T3 review of job 004-dark-mode.`
 - `Stop the factory-t3 run.` It cancels every child, waits until T3 says they
   stopped, and releases the lease.

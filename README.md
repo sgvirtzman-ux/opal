@@ -134,7 +134,7 @@ stopped.
 
 To run each step on the provider and model you choose, Claude or not, start the
 run from a [T3 Code](docs/t3-code.md) thread instead: ask for the `factory-t3`
-skill. It needs targets in `factory/config.json`, which **Running agents through
+skill. It drains the queue, or runs the issues you name, and has no `--watch`. It needs targets in `factory/config.json`, which **Running agents through
 T3 Code** in [`INSTALL.md`](INSTALL.md) sets up.
 
 `/factory run` ends when the queue is empty. With `--watch`, or
