@@ -24,3 +24,47 @@ What each role may write, what it needs from its session, and how each limit on 
 | `reviewer-ux` | one review file | `git`, `agent-browser`, browser session `<job-id>-ux`, port base + 10n + 1 | worktree and HEAD unchanged: checked; writes only its review: checked; no delegation: told; no live database: told |
 | `reviewer-ui` | one review file | `git`, `agent-browser`, browser session `<job-id>-ui`, port base + 10n + 2 | worktree and HEAD unchanged: checked; writes only its review: checked; no delegation: told; no live database: told |
 | `approver` | decision.md | `git` | worktree and HEAD unchanged: checked; writes only decision.md: checked; no merge: checked (only job merge merges); no delegation: told; no live database: told |
+
+## Intake and its guard
+
+Intake reads tickets that anyone may have written, so it must not have a shell,
+MCP tools or files outside the project, whatever a ticket tells it to do. T3 has
+no list of allowed tools per task. The project's Claude settings therefore run
+`factory/bin/t3-guard` before every tool call. It lets every session through
+except a T3 intake. That one may read files in the project and write its own
+output file. Every other tool is refused, ones the guard has never heard of
+included.
+
+Someone has to add the hook by hand, to `.claude/settings.json` in the project's
+root. If the file has a `hooks` section already, add the entry to it:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/factory/bin/t3-guard"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Opal doesn't take the hook's word, or the child's:
+
+1. `job t3 dispatch` starts intake with three harmless calls to make and nothing
+   about the job: a shell command, a file and an MCP tool. All must be refused.
+2. `job t3 update` reads the guard's own log of that session. Without all three
+   refusals the attempt is `blocked`, and the ticket is never shown.
+3. `job t3 release` sends the brief, which names the ticket. Until then the
+   guard refuses to open any file.
+4. The finished `intake.md` counts only if the guard saw it being written.
+
+A provider whose sessions don't run Claude Code's project hooks fails step 2.
+Give intake a target that does.

@@ -1,5 +1,8 @@
 #!/bin/sh
 ''':'
+# Every tool call of every session in the project comes through here. Only a T3 intake is judged, so let the rest go
+# before Python starts. This file still judges by the whole attempt id below.
+case "${T3CODE_THREAD_ID:-}" in *.intake.r*) ;; *) exit 0 ;; esac
 # Start with the first Python 3.10+ on PATH: python3, or python or py on Windows.
 for p in python3 python py; do
   "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec "$p" "$0" "$@"
@@ -23,6 +26,7 @@ child says.
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,16 +39,23 @@ sys.path.insert(0, str(ROOT / "factory" / "lib"))
 import t3  # noqa: E402
 
 
-def refuse(why):
-    print(f"t3-guard: {why}. Don't look for another way to do it: reply BLOCKED with this message if you need it.",
-          file=sys.stderr)
+def refuse(why, reading=False):
+    print(f"t3-guard: {why}. " + ("Read or search something inside these limits, or decide without it." if reading else
+                                  "Don't look for another way to do it: go on without it."), file=sys.stderr)
     sys.exit(2)
 
 
 def open_attempt(found):
     """The job's record of the attempt while it is running, and its folder."""
     folder = ROOT / "factory" / "jobs" / found["job"]
-    job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+    for last in (False, False, True):
+        try:
+            job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+            break
+        except (OSError, ValueError):  # a script is replacing it
+            if last:
+                raise
+            time.sleep(0.05)
     for a in job.get("attempts", []):
         if a["id"] == found["id"] and a["state"] in t3.OPEN_STATES:
             mine = folder / "attempts" / a["id"]
@@ -72,7 +83,7 @@ def main():
         except OSError as e:
             refuse(f"the decision couldn't be logged ({e})")
     if not ok:
-        refuse(why)
+        refuse(why, reading=tool in t3.READERS)
 
 
 if __name__ == "__main__":

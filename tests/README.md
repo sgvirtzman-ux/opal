@@ -55,6 +55,7 @@ python3 tests/test_workspace.py       # one suite, with each check printed
 | `test_t3_review.py` | A review round as the `factory-t3` skill runs it: `job t3 next` from the gate to the next stage, all lenses at once with one waiting for approval, a round held whole when a lens can't run, blocked and failed lenses, a head that moved, stop and resume, and the skill's own text |
 | `test_t3_browser.py` | The UI and UX lenses through T3: their ports and browser sessions, a taken port, no browser, a verdict that names no page, and `job t3 cleanup`, which stops only the server its attempt left. Uses real local servers on ports from 47100 and a stand-in `agent-browser` |
 | `test_t3_spec_approver.py` | The spec writer and the approver through T3: separate targets, the spec hold (approved and sent back), decisions that are missing, malformed or from an earlier round, a head that moved before, during and after the decision, a protected path, a files-only job |
+| `test_t3_intake.py` | Intake through T3: its limits seen working before it is told of a ticket, sessions with no guard or half of one, tickets that ask for commands, secrets, config changes and other tools with a stand-in child that obeys them (every call goes through the real `t3-guard`, and every command is inert), each decision with its routing and commit evidence, and cancel, retry and interruptions between its two turns |
 | `test_github.py` | Regression: the GitHub Issues + PRs setup behaves exactly as at a git ref (default `HEAD`) |
 
 ## Looking at Opal Works
