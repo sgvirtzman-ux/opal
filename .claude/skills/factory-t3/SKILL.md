@@ -237,11 +237,12 @@ would end the same way.
 tickets join the run.
 
 **Stop watching**, when the user asks for that alone: stop the watcher by the
-`watcher` id that `job lease` prints, and run `job lease take --no-watch --t3`.
+`watcher` id that `job lease` prints, unless it is gone already, and run
+`job lease take --no-watch --t3`.
 Children at work go on, and the run ends like any other when they are done.
 
-The watcher ends when T3 ends your session, on a restart of T3 Code for one, and
-nothing wakes you then. When you go on with a run and `job lease` shows
+The watcher ends when the user presses Stop in T3 Code, and when T3 ends your
+session, on a restart for one. Nothing wakes you then. When you go on with a run and `job lease` shows
 `watch: true`, start a new watcher if that one isn't among your session's
 background tasks.
 

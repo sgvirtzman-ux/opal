@@ -27,8 +27,8 @@ selected, and what isn't here is untested.
 
 | Coordinator | Worker | Roles accepted | Didn't work |
 | --- | --- | --- | --- |
-| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 6, spec 5, builder 9, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
-| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 15, silent-failures 3, security 2, db 2, UX 1, UI 1, builder 1, approver 9 | UX (2), before Codex's rules allowed `agent-browser`: it can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
+| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 8, spec 7, builder 11, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
+| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 17, silent-failures 3, security 2, db 2, UX 1, UI 1, builder 1, approver 11 | UX (2), before Codex's rules allowed `agent-browser`: it can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
 | Codex GPT-6.1 Terra | Claude Opus 5.6 | spec 1 | intake: that project had no hook |
 | Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 2, approver 1 | `job merge` by the coordinator: no network |
 
@@ -312,6 +312,26 @@ Children of two jobs worked at the same time, up to the approver of one beside t
 other. At the end no attempt was open and the lease was free. A Codex coordinator wasn't tried:
 the queue needs GitHub, which it can't reach in `auto`.
 
+## Watching the queue, live
+
+A Claude Sonnet 5.6 thread in the fresh install was asked to run the factory with `--watch`, on
+an empty queue. The watcher was `job watch --idle`, a background task of its session.
+
+| Case | Seen |
+| --- | --- |
+| Nothing to do | The watcher ran its full 110 minutes in an idle thread. Its end woke the coordinator, which started another. The lease stayed fresh |
+| A ticket labeled while nothing ran | its job was created 57 seconds later. Merged |
+| A ticket labeled while a builder worked | its job was created 59 seconds later. Merged |
+| Another thread asks for the lease | refused |
+| A question to the coordinator | answered, and the watcher ran on |
+| T3's Stop, then "go on" | Stop ended the watcher. The coordinator started another under the same lease |
+| "Stop watching." with nothing at work | watcher stopped, lease released |
+
+**T3 can refuse a message to a thread that watches.** After about two hours it answered "Stop
+watching." twice with `Claude has background or scheduled work that this model or setting change
+would cancel`. Nobody had changed the thread's model or options, and what had changed isn't known.
+The watcher wasn't affected. After T3's Stop, messages worked again.
+
 ## The end-to-end suites
 
 `python3 tests/run_all.py 0ef6575`, as documented, in WSL at `80310c4`, against `main`:
@@ -346,4 +366,5 @@ operator. Without the rule, the reviews were `blocked`: see above.
 - Intake on a provider other than Claude. It needs one that runs the guard's hook.
 - A takeover while the first coordinator's child is still working. Here it had finished.
 - A Codex coordinator for a whole pipeline or the queue: it has no network in `auto`.
+- A watching run through a restart of T3 Code, and "Stop watching." while children work.
 - A run that reaches `t3_max_tasks`, or whose intake is `blocked` with more tickets waiting.
