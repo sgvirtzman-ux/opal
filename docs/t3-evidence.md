@@ -125,8 +125,8 @@ coordinators stopped there and released the lease.
 
 The operator added the hook to the test project by hand. Coordinator: Claude Sonnet
 5.6. Intake: Claude Opus 5.6. In all three sessions the guard refused the shell, the
-file and the search for the MCP tool, `job t3 release` sent the ticket in the same
-thread, and `intake.md` was seen being written.
+file and the search for the MCP tool, and `job t3 release` sent the ticket in the
+same thread. 008 and 009 then wrote `intake.md`, which the guard saw.
 
 | Job | Ticket | Outcome |
 | --- | --- | --- |
