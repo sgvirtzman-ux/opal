@@ -20,8 +20,9 @@ In every command below, `job` is `factory/bin/job`. On Windows, start scripts
 with Python: `python factory/bin/job ...`. Run them from the project's root.
 
 This skill replaces the `factory` skill's instructions on starting agents. In
-a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
-`job watch` or a Workflow, and start no thread but a child task.
+a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned` or
+a Workflow, and start no thread but a child task. `job watch` is for **Watch
+mode** only.
 
 ## Start
 
@@ -30,7 +31,9 @@ a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
    If you are anywhere else, stop and ask the user for a thread in that
    project's own folder, not in a new worktree.
 2. `job lease take --no-watch --t3`. If it refuses, tell the user its message
-   and stop.
+   and stop. Only a run through the whole queue can watch: for that one, leave
+   `--no-watch` out, or put `--watch` in its place when the user asks to keep
+   watching. `watch=on` in its answer means **Watch mode** applies.
 3. Check for an update, once per run: follow **Before step 0: check for an
    update** in `.claude/skills/factory/SKILL.md`. After an update, read this
    skill again. Then run step 2's command again: the question can wait longer
@@ -128,7 +131,7 @@ child.
 **Wait.** When everything left is `WAIT`, or waits for a free task, end your turn with one line saying
 who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
 wait on a child, and start nothing to keep the lease: it stays yours for some
-hours while your children work.
+hours while your children work. In watch mode, see that the watcher runs first.
 
 **When T3 wakes you**, run `factory/bin/dashboard --detach` again, and say
 nothing about it: T3 can end your session while children work, and the
@@ -186,10 +189,61 @@ When the user asks for a T3 run and names no issue or job (`run the factory`,
    the same way. Finish the jobs that are past intake.
 6. The run is over when no child works or waits for the user, and `--startable`
    prints nothing more to start. End it as **Stopping** says, and list the
-   tickets that are still on `hold` because stopped jobs keep the slots.
+   tickets that are still on `hold` because stopped jobs keep the slots. In
+   watch mode it isn't over: go on as below.
 
-There is no watch mode: a ticket labeled after the run is over waits for the
-next one. When the user asks for `--watch`, say so, and offer this run instead.
+## Watch mode
+
+The run keeps going when the queue is empty, and starts tickets that are labeled
+later. A script waits for them, so waiting costs almost nothing. It has to be a
+background command that your session keeps track of and that wakes you when it
+ends, such as Claude Code's Bash tool with `run_in_background`. If you have
+nothing like it, run `job lease take --no-watch --t3`, tell the user that this
+coordinator can't watch, and work through the queue once.
+
+**The watcher.** Before you end any turn, make sure that exactly one runs:
+
+1. Start `job watch --idle` in the background, with `--ignore <issues>` (commas)
+   after it when your ignore list isn't empty. Its `timeout` is
+   `queue_idle_watch_max_seconds` in `factory/config.json` plus 600 seconds, in
+   ms: 7200000 when that isn't set.
+2. `job lease watcher <task-id>`, with the background task's id.
+3. The T3 tool `t3_background_wait` with that id, when you have it.
+
+**The queue is empty** and no child works or waits for the user: print
+`job summary <jobs>` for the jobs since the last time you did, and say what
+waits for a person. Then see to the watcher and end your turn. Keep the lease.
+
+**The watcher ended.** Read its output:
+
+- Rows: run `job queue --startable` and act on its lines, as step 4 above says.
+  After an idle spell, do steps 4 and 5 of **Start** first. A `closed?` row is
+  about a job at work whose ticket was closed or lost its label: tell the user
+  that it parks at its next step, and leave its child alone. Put on your ignore
+  list the issue of each row that `--startable` printed no line for, and of each
+  `new` line whose `create` failed.
+- `WATCH: IDLE`: nothing came. When no child works, empty the ignore list. End
+  your turn without a report.
+- Exit 3: another thread has the lease. Do what the end of **Stopping** says.
+- An error that names a `config.json` setting: tell the user, and stop watching,
+  as below.
+- Any other error: tell the user in one line that new tickets weren't being
+  picked up, with the error.
+
+**Intake is `blocked`:** tell the user why, and stop watching. Each new ticket
+would end the same way.
+
+**The user says something** while you watch: do it, and go on watching. Named
+tickets join the run.
+
+**Stop watching**, when the user asks for that alone: stop the watcher by the
+`watcher` id that `job lease` prints, and run `job lease take --no-watch --t3`.
+Children at work go on, and the run ends like any other when they are done.
+
+The watcher ends when T3 ends your session, on a restart of T3 Code for one, and
+nothing wakes you then. When you go on with a run and `job lease` shows
+`watch: true`, start a new watcher if that one isn't among your session's
+background tasks.
 
 ## Named tickets
 
@@ -227,7 +281,8 @@ verdict, and stop there: start no builder and no approver.
 
 When the user says stop, or you can't go on:
 
-1. For each open attempt: `job t3 cancel <job> <attempt>`, then `task_cancel`
+1. In watch mode, stop the watcher first, by the `watcher` id that `job lease`
+   prints. For each open attempt: `job t3 cancel <job> <attempt>`, then `task_cancel`
    with its task id, then `task_status`, and pass that to `job t3 update`. It
    counts as stopped only when the script prints `cancelled`. A child that had
    finished first is `cancelled` too, and its result isn't used: say so.

@@ -1091,8 +1091,8 @@ reference has the role table, and `docs/t3-evidence.md` says which
 combinations have been tried.
 
 It covers runs that someone starts in a thread and that run on this machine.
-Watching the queue (`--watch`), scheduled runs, and jobs spread over several
-machines stay with Claude Code's own agents.
+Watching the queue needs a coordinator on Claude. Scheduled runs, and jobs
+spread over several machines, stay with Claude Code's own agents.
 
 **1. Check.** Ask the user to:
 
@@ -1197,6 +1197,11 @@ skill. `/factory run` uses Claude Code's own agents." With `execution` set to
 every open ticket in the queue, `concurrency` jobs at a time, and then ends:
 
 - `Use the factory-t3 skill to run the factory.`
+- `Use the factory-t3 skill to run the factory with --watch.` It doesn't end: a
+  ticket labeled later starts within a minute or two. `idle_watch_enabled` makes
+  the first form do this too. T3 Code has to stay open. After it restarts, ask
+  the thread to go on with the run. `Stop watching.` ends the watch and lets
+  jobs at work finish.
 - `Use the factory-t3 skill to run issue 12.` It runs that one and no other.
 - `Use the factory-t3 skill to run a T3 review of job 004-dark-mode.`
 - `Stop the factory-t3 run.` It cancels every child, waits until T3 says they
