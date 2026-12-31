@@ -1,6 +1,6 @@
 ---
 name: factory-t3
-description: Run the software factory's agents as T3 Code child tasks, each on the provider and model config.json gives its role. Use in a T3 Code thread when the user asks for factory-t3, a T3 factory run, or a T3 review of a job. Not for a plain /factory run on Claude Code's own agents.
+description: Run the software factory's agents as T3 Code child tasks, each on the provider and model config.json gives its role. Use in a T3 Code thread when the user asks for factory-t3, a T3 factory run (the whole queue or the issues they name), or a T3 review of a job. Not for a plain /factory run on Claude Code's own agents.
 ---
 
 # Factory through T3 Code
@@ -102,6 +102,9 @@ the tool's result to `job t3 bind <job> <attempt>`, where the attempt is the
 tool refuses the call, nothing started: run
 `job t3 cancel <job> <attempt> --not-launched`, tell the user the tool's
 message, and stop this job. Never try another model or provider instead.
+When `dispatch` itself refuses because `t3_max_tasks` tasks are running, that
+is a limit, not a failure: leave the agent, and run `next` on its job again
+when a child has ended.
 
 **The builder's next round** goes to the thread it worked in: `dispatch` then
 prints `t3_thread_send` instead of `delegate_task`. If T3 refuses that call
@@ -122,7 +125,7 @@ the user the message, which says what to set up, and don't look for another way
 to run intake. Never pass a ticket's text, or your own words about it, to any
 child.
 
-**Wait.** When everything left is `WAIT`, end your turn with one line saying
+**Wait.** When everything left is `WAIT`, or waits for a free task, end your turn with one line saying
 who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
 wait on a child, and start nothing to keep the lease: it stays yours for some
 hours while your children work.
@@ -150,11 +153,51 @@ when they say it is put right. A job keeps the targets it began with. When the
 user has changed `config.json` and wants this job to use the new target, run
 `job t3 retarget <job> <agent>`. Never do that on your own.
 
-## A new ticket
+## Working through the queue
 
-When the user names an issue to run: do **Start**, then `job create <issue>`.
+When the user asks for a T3 run and names no issue or job (`run the factory`,
+`work through the queue`), the run takes every open ticket in the queue:
+
+1. Do **Start**.
+2. Read the queue: `job queue --park`, or plain `job queue` when `job t3
+   status` lists an open attempt. Each line is
+   `action  issue  job  stage  note`. Tell the user in one line how many start
+   now and how many wait, and each `skip` line in stage `parked`. Then act on
+   the lines:
+   - `new`: `job create <issue>`, then **Moving a job**. Pass on every warning.
+     When `create` fails, no job started: tell the user the ticket and the
+     error, and leave that ticket for the rest of the run.
+   - `resume`: `job advance <job> intake` first when its stage is
+     `needs-info`, or `job advance <job> <stage>` with the stage its note names
+     when it is `parked`. Then **Moving a job**. Leave a job that this run has
+     stopped.
+   - `hold`: no slot is free. `wait`: a person has to act. `skip`: nothing to
+     do. Start none of them.
+3. Take every job as far as it goes before you end a turn, so their agents work
+   at the same time. The script keeps to `concurrency`: a job at `STOP` or
+   `HELD` keeps its slot, one that is `DONE` gives it up.
+4. Each time a job has moved to another stage, and before you end any turn, run
+   `job queue --startable`. It prints only what is new: `new` and `resume` lines
+   that fit a free slot, to act on as above, and `moved` lines. Tell the user
+   each `moved` line. When it moved a job to `merged` or `delivered` that has an
+   open attempt, stop that attempt as step 1 of **Stopping** says. When the
+   command fails, tell the user its error and go on: the next read tries again.
+5. When intake is `blocked`, start no more `new` lines: every ticket would end
+   the same way. Finish the jobs that are past intake.
+6. The run is over when no child works or waits for the user, and `--startable`
+   prints nothing more to start. End it as **Stopping** says, and list the
+   tickets that are still on `hold` because stopped jobs keep the slots.
+
+There is no watch mode: a ticket labeled after the run is over waits for the
+next one. When the user asks for `--watch`, say so, and offer this run instead.
+
+## Named tickets
+
+When the user names one or more issues to run, run only those, and don't read
+the queue. For each: `job create <issue>`, after **Start** done once.
 It prints the job's id. Go on with **Moving a job**. Pass on every warning it
 prints. If the job exists already, `job create` says so: go on with that one.
+When it says `concurrency <n> reached`, no slot is free: try again when one of the jobs is done.
 
 ## What waits for a person
 
