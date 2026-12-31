@@ -165,8 +165,8 @@ Coordinator: Claude Sonnet 5.6. Reviews and approvals: GPT-6.2 Sol.
 
 ## A fresh install, live
 
-A Claude Sonnet 5.6 thread got an empty folder's worth of app and `INSTALL.md`, and
-nothing else about Opal. It installed the factory with the T3 section, committed and
+A Claude Sonnet 5.6 thread got a small app, this repository's folder, and the answers to
+the guide's questions. It followed `INSTALL.md` with its T3 section, committed and
 pushed it. `job check-tracker` passed, `job t3 check` printed `T3 CHECK: PASS` for all
 13 role entries, and the project's checks passed in a fresh worktree. It added no hook,
 as the guide says.

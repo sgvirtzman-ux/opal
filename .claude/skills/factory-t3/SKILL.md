@@ -172,7 +172,8 @@ When the user says stop, or you can't go on:
 
 1. For each open attempt: `job t3 cancel <job> <attempt>`, then `task_cancel`
    with its task id, then `task_status`, and pass that to `job t3 update`. It
-   counts as stopped only when the script prints `cancelled`.
+   counts as stopped only when the script prints `cancelled`. A child that had
+   finished first is `cancelled` too, and its result isn't used: say so.
 2. `job lease release`, always last. Tell the user what was cancelled and what
    stage each job is in.
 
