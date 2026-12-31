@@ -97,3 +97,65 @@ class T3Factory(Factory):
             f"DECISION: ACCEPT\nRISK: {risk}\nSURFACES: {surfaces}\nRESCOPED: no\nDELIVERABLE: {deliverable}\n\n"
             "## Summary\n- ok\n\n## Scope\nDo it.\n", encoding="utf-8")
         return jid, self.bin("route", jid, ok=ok)
+
+
+class Child:
+    """A T3 child task as T3 reports it, and what its agent does to the disk. `launch` is the dispatch's output."""
+
+    def __init__(self, launch, session="mcp-1"):
+        self.args = launch["arguments"]
+        self.id = self.args["clientRequestId"]
+        self.task = f"node:delegated-task:command%3Amcp%3A{session}%3Adelegate-task%3A{self.id}"
+        self.thread = f"thread:delegated-task:command%3Amcp%3A{session}%3Adelegate-task%3A{self.id}"
+
+    def result(self, status="starting", executed=None, summary=None, **changes):
+        """What delegate_task and task_status return."""
+        done = status in ("completed", "interrupted", "failed")
+        return {"taskId": self.task, "childThreadId": self.thread, "status": status,
+                "workState": "result_available" if done else "working", "hasPendingChildRuns": False,
+                "providerInstanceId": self.args["target"]["providerInstanceId"], "model": self.args["target"]["model"],
+                "executedModel": executed, "summary": summary, "hasPendingQuestion": False, "pendingApproval": None, **changes}
+
+    def read(self, status="completed", executed=None, ordinal=1, latest=None):
+        """What t3_thread_read returns, to any thread."""
+        run = f"run:{ordinal}"
+        return {"thread": {"threadId": self.thread, "status": status, "latestRunId": latest or run, "activeRunId": None if status == "completed" else run,
+                           "providerInstanceId": self.args["target"]["providerInstanceId"], "model": self.args["target"]["model"],
+                           "pendingRequestCount": 0},
+                "recentRuns": [{"runId": run, "ordinal": ordinal, "status": status, "model": self.args["target"]["model"], "executedModel": executed}],
+                "items": []}
+
+
+def dispatch(f, jid, agent, *flags, thread=COORD):
+    r = f.act(thread, "t3", "dispatch", jid, agent, *flags)
+    assert r.returncode == 0, r.stderr
+    return Child(json.loads(r.stdout))
+
+
+def launch(f, jid, agent, thread=COORD):
+    """dispatch, and bind the task T3 started."""
+    child = dispatch(f, jid, agent, thread=thread)
+    r = f.act(thread, "t3", "bind", jid, child.id, stdin=child.result())
+    assert r.returncode == 0, r.stderr
+    return child
+
+
+def write_output(f, jid, child, name, text):
+    (f.dir(jid) / "attempts" / child.id / name).write_text(text, encoding="utf-8")
+
+
+def attempt(f, jid, child):
+    return next(a for a in f.state(jid)["attempts"] if a["id"] == child.id)
+
+
+def gated(f, issue, risk="low", surfaces="none"):
+    """A job in review, with a real branch, commit and gate."""
+    jid, _ = f.accept(issue, risk, surfaces)
+    d = f.dir(jid)
+    f.job("advance", jid, "spec"); (d / "spec.md").write_text("# A change\n", encoding="utf-8")
+    f.job("advance", jid, "build"); f.commit_and_push(jid, f"{jid}.txt", "x\n")
+    (d / "build.md").write_text("STATUS: READY\n\n# Build\n\n## Summary\n- done\n\n## Log\n", encoding="utf-8")
+    f.job("advance", jid, "gate"); g = f.bin("gate", jid, ok=False)
+    assert "GATE: PASS" in g.stdout, g.stdout + g.stderr
+    f.job("advance", jid, "review")
+    return jid

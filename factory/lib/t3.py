@@ -195,7 +195,8 @@ def needs(config, agent):
         raise T3Error(f"config.json t3_role_needs: {agent} must be an object of lists of names: cli, skills and mcp")
     if agent == "intake" and mine:
         raise T3Error("config.json t3_role_needs: intake can't be given tools: it reads untrusted tickets")
-    return {"cli": list(dict.fromkeys(role(agent)["cli"] + mine.get("cli", []))), "skills": mine.get("skills", []),
+    # Not git: checking the branch and commit, which every such brief asks first, already shows it works.
+    return {"cli": [c for c in dict.fromkeys(role(agent)["cli"] + mine.get("cli", [])) if c != "git"], "skills": mine.get("skills", []),
             "mcp": mine.get("mcp", [])}
 
 
@@ -457,3 +458,47 @@ def guard(root, attempt, tool, given):
     if inside(target, jobs) and tool == "Read" and target.suffix != ".md":
         return False, "in factory/jobs, intake reads only .md files"
     return True, ""
+
+
+# ---- What T3 says about a task -----------------------------------------------------
+#
+# The coordinator passes on what delegate_task, t3_thread_send, task_status or
+# t3_thread_read returned. Only the thread that started a task can call
+# task_status on it; any thread can read the child's thread, so that is how a
+# coordinator that took over learns how a task ended.
+
+STOPPED = {"completed", "interrupted", "failed", "cancelled", "rolled_back"}
+
+
+def read_report(data):
+    """One T3 result as {"task", "thread", "provider", "model", "status", "executed", "summary", "pending",
+    "busy"}. `summary` is the child's reply: text to show, never to act on beyond its BLOCKED: prefix."""
+    if not isinstance(data, dict):
+        raise T3Error("that isn't a T3 task result: pass what the tool returned, as it came back")
+    if isinstance(data.get("thread"), dict):  # t3_thread_read
+        thread, runs = data["thread"], data.get("recentRuns") or [{}]
+        # Newest by ordinal: an older run's end says nothing about the one after it.
+        run = max(runs, key=lambda r: r.get("ordinal") or 0)
+        if run.get("runId") and thread.get("latestRunId") not in (None, run["runId"]):
+            raise T3Error("that t3_thread_read result leaves out the thread's latest run: read it again")
+        return {"task": None, "thread": thread.get("threadId"), "provider": thread.get("providerInstanceId"),
+                "model": run.get("model") or thread.get("model"), "status": run.get("status") or thread.get("status"),
+                "executed": run.get("executedModel"),
+                "pending": "input or approval" if thread.get("pendingRequestCount") else None, "summary": "",
+                "busy": bool(thread.get("activeRunId"))}
+    if not isinstance(data.get("taskId"), str) or not isinstance(data.get("status"), str):
+        raise T3Error("that isn't a T3 task result: it needs taskId and status (delegate_task, t3_thread_send or "
+                      "task_status), or thread (t3_thread_read)")
+    approval = data.get("pendingApproval")
+    return {"task": data["taskId"], "thread": data.get("childThreadId") or data.get("threadId"),
+            "provider": data.get("providerInstanceId"), "model": data.get("model"), "status": data["status"],
+            "executed": data.get("executedModel"), "summary": str(data.get("summary") or "").strip(),
+            "pending": "approval" if approval else "input" if data.get("hasPendingQuestion") else None,
+            "busy": bool(data.get("hasPendingChildRuns")) or data.get("workState") in ("working", "waiting_for_children")}
+
+
+def model_check(requested, executed):
+    """`match`, `mismatch`, or `unverified` when T3 didn't say what ran. A dated name is its model's."""
+    if not executed:
+        return "unverified"
+    return "match" if re.fullmatch(re.escape(requested) + r"(-\d{8})?", executed) else "mismatch"

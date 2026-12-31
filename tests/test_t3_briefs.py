@@ -72,7 +72,7 @@ check("all there: nothing missing", t3.missing_needs(want, {"cli": {"git": True}
 check("a missing skill and MCP server are named, with what the child saw",
       t3.missing_needs(want, {"cli": {"git": True}, "skills": {"opal-probe": "not listed"}, "mcp": {"opal": False}})
       == ["skill opal-probe: not listed", "mcp opal: not reported"])
-check("no report is every need missing", len(t3.missing_needs(want, None)) == 3)
+check("no report is every need missing", len(t3.missing_needs(want, None)) == 2)
 for name, bad in [("intake given a tool", {"intake": {"mcp": ["x"]}}), ("an unknown kind", {"builder": {"tools": ["x"]}}), ("not lists", {"builder": {"cli": "git"}})]:
     try:
         t3.needs({"t3_role_needs": bad}, next(iter(bad))); ok = False
