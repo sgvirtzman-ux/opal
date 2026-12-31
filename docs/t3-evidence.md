@@ -209,6 +209,13 @@ as the guide says.
 | The same install, asked for a native run through `claude -p` | One ticket from intake to a merged PR on Claude Code's own agents: 99.5k tokens, $0.33, five agents in `usage_by_agent`, and no T3 field in `job.json` |
 | An old native job, at `main` and with these changes | `job sync`, `job summary`, the whole `job.json` and the events are the same (`tests/test_t3_native.py`) |
 
+## Stopping reviewers at work, live
+
+On job 012-nu the coordinator started the code, UX and UI reviewers and stopped the run
+at once. Both Opus reviewers were `interrupted` while they worked, the Sol reviewer had
+finished, and all three were recorded as `cancelled`. No server, session or lease was
+left behind.
+
 ## After a restart of T3 Code
 
 Job 012-nu was left half way: two reviewers finished but not settled, a third launched
@@ -239,7 +246,6 @@ says. The takeover itself, after the lease goes stale, hasn't been run yet.
 ## Not tested yet
 
 - A push that the operator is asked about, and one they deny. Scripted only.
-- A child that waits for an approval in a live review round, and a cancel that
-  stops a reviewer at work.
+- A child that waits for an approval in a live review round.
 - Intake on a provider other than Claude. It needs one that runs the guard's hook.
 - The takeover above, and the rest of the pipeline on the fresh install.
