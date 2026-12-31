@@ -158,9 +158,9 @@ def git(folder, *args):
 
 
 def install_list():
-    """The files INSTALL.md's step 1 says to copy: its first fenced block after `## 1. Copy`."""
+    """The files INSTALL.md's step 1 says to copy: the fenced block after `unchanged:`."""
     text = (REPO / "INSTALL.md").read_text(encoding="utf-8")
-    return re.search(r"^## 1\. Copy.*?^```\n(.*?)^```", text, re.S | re.M).group(1).split()
+    return re.search(r"^## 1\. Copy.*?unchanged:\n\n```\n(.*?)^```", text, re.S | re.M).group(1).split()
 
 
 def scripts():

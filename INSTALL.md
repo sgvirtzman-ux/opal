@@ -8,7 +8,20 @@ The source is the folder the user pointed you at. On GitHub, read files from
 `https://raw.githubusercontent.com/sgvirtzman-ux/opal/main/<path>`;
 the files step 1 copies come from one resolved commit instead.
 
-First, look at the folder you're in. If the factory is already installed
+First, check that the folder is the project's own, not a linked worktree (a
+second checkout, such as T3 Code or another tool makes for a new thread):
+
+```bash
+git rev-parse --path-format=absolute --git-dir --git-common-dir
+```
+
+Two different paths mean a linked worktree. Stop before you copy anything, and
+ask the user to start again in the project's root folder: an install in a
+worktree is lost when the worktree is removed, and the factory's jobs with it.
+Go on there only if the user says it is their permanent folder for the project.
+This holds for an update too. An error means the folder isn't a git repo: go on.
+
+Then look at what is there. If the factory is already installed
 there (`.claude/skills/factory/SKILL.md` or `factory/bin/job` exists), this is
 an update: skip the steps below and follow **Updating an install** at the end.
 
@@ -18,7 +31,7 @@ clones side by side, it's a **workspace**: one factory builds in all of those
 repos, picking the repo per job. Confirm with the user, then follow the same
 steps with the changes in **Workspace install** at the end.
 
-## 0. Choose the tracker and the code host, and check the project
+## 0. Choose the tracker, the code host and what Git keeps, and check the project
 
 Ask the user where the factory's issues live:
 
@@ -50,6 +63,22 @@ Then ask how finished work should reach the default branch:
   and a squash merge needs `factory/bin/job merged <id>`. Optionally ask for
   the host's "create pull request" URL, to put a one-click link on each
   hand-off (see `pr_url` below).
+
+Then ask whether the factory's files should be committed to the project:
+
+- **Local** (the default): they stay on this machine, and Git ignores them
+  without a change to the project's `.gitignore`. Everyone who runs the factory
+  installs and updates their own copy. `git clean -fdx` deletes a local install.
+- **Committed**: they are part of the project, so everyone with the repo has the
+  same factory and settings.
+
+Ask this in every install, and take an unclear answer as local. In a local
+install never stage, commit or push a file of the factory. If the factory's
+files are on `origin/<base_branch>` already
+(`git ls-tree -r --name-only origin/<base_branch> -- factory .claude .agents`
+lists them), the team commits its factory: tell the user, and don't make a local
+install over it, since Git overwrites ignored files when it checks out tracked
+ones.
 
 Stop and tell the user if any of these fail:
 
@@ -112,6 +141,39 @@ either of these fails:
   `pwsh` instead, for PowerShell 7). Use whichever works in step 2.
 
 ## 1. Copy
+
+**Local install: tell Git to ignore the files first**, before you copy any.
+Append these lines, whichever aren't there yet, to the file that
+`git rev-parse --git-path info/exclude` names. It works like `.gitignore`, for
+this clone and all its worktrees, and is never committed:
+
+```gitignore
+/factory/
+/.worktrees/
+/.claude/skills/factory/
+/.claude/skills/factory-t3/
+/.agents/skills/factory-t3/
+/.claude/agents/intake.md
+/.claude/agents/spec-writer.md
+/.claude/agents/builder.md
+/.claude/agents/reviewer-code.md
+/.claude/agents/reviewer-security.md
+/.claude/agents/reviewer-ux.md
+/.claude/agents/reviewer-ui.md
+/.claude/agents/reviewer-silent-failures.md
+/.claude/agents/reviewer-db.md
+/.claude/agents/approver.md
+```
+
+If the project has a `factory/` folder of its own, list the factory's files and
+`/factory/jobs/` one by one instead of `/factory/`. Two rules for the rest of
+this guide, in a local install:
+
+- Where a step adds a line to `.gitignore`, add it to this file instead.
+- Where a step adds something to `.claude/settings.json`: if Git tracks that file
+  (`git ls-files .claude/settings.json` prints it), it goes in
+  `.claude/settings.local.json` instead. If not, use it, and add
+  `/.claude/settings.json` to this file.
 
 Copy these files to the same paths in the project, unchanged:
 
@@ -223,8 +285,8 @@ three keys:
 Take `url` and `branch` from the URL the user pasted: for
 `https://github.com/<owner>/<repo>/tree/<branch>`, `url` is everything before
 `/tree/` and `branch` is what follows it (`main` when there's no `/tree/`).
-`url` is https, with no `.git` suffix and no credentials. It's committed with
-the rest of `factory/`, not ignored.
+`url` is https, with no `.git` suffix and no credentials. It's kept like the
+rest of `factory/`: committed in a committed install, local in a local one.
 
 ## 2. Adapt
 
@@ -720,6 +782,12 @@ to a file. It reads the connection from `env-config.<environment>.json` in
   (`pwsh` instead of `powershell` if that's what works). Tell agents to put
   the query in a file under the job's folder, read the output file
   afterwards, and quote the query and what it returned in their report.
+- In a local install, a job's worktree doesn't have the script, so that relative
+  path doesn't reach it. Ask the user which they want: commit this one script
+  with `AGENTS.md` (it holds no credentials), or keep it local, with
+  `/tools/safe-sqlcmd/` in the ignore file from step 1 and the script's absolute
+  path in the command form and the `ask` rules. An absolute path in `AGENTS.md`
+  is only right on this machine.
 - For each environment that needs approval, add an `ask` rule with that
   prefix to `.claude/settings.json`, for example
   `Bash(powershell -NoProfile -ExecutionPolicy Bypass -File tools/safe-sqlcmd/safe-sqlcmd.ps1 -Environment prod:*)`.
@@ -765,7 +833,12 @@ Each job works in its own git worktree, a full checkout of the repo at
 read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
 ```
 
-**`.gitignore`.** Append these two lines:
+In a local install, the section's first line is "Runs only on a machine where
+the factory is installed. Its files aren't in the repo.", and "(gitignored)"
+becomes "(ignored by Git)".
+
+**`.gitignore`** (committed install only; step 1 has a local one's lines).
+Append these two lines:
 
 ```gitignore
 /factory/jobs/
@@ -849,9 +922,13 @@ missing later, the factory warns on the job rather than creating it.
    frontmatter key. Claude Code ignores unknown keys without a warning, so a typo silently
    changes behaviour.
 4. `python3 -m json.tool factory/config.json` succeeds.
-5. `git check-ignore factory/jobs/x .worktrees/x` prints both paths, and
-   `git status --porcelain --untracked-files=all` lists every file from step 1
-   (the skill, the agents and `factory/`) as committable.
+5. `git check-ignore factory/jobs/x .worktrees/x` prints both paths. Then, with
+   `git status --porcelain --untracked-files=all`:
+   - local: it lists no file from step 1 and no `factory/reference.json`. From
+     this install it shows only `AGENTS.md` (or `CLAUDE.md`), and
+     `tools/safe-sqlcmd/safe-sqlcmd.ps1` if the user chose to commit it.
+   - committed: it lists every file from step 1 (the skill, the agents and
+     `factory/`) as committable.
 6. With `safe-sqlcmd`: each `env-config.<environment>.json` parses, checked
    without printing it (the files may start with a byte-order mark):
    `python3 -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig'))" <file>`.
@@ -867,9 +944,17 @@ missing later, the factory warns on the job rather than creating it.
 ## 4. Hand over
 
 Stay on the branch the user is on: don't create or check out another branch.
-Commit the install there with a one-line message and show the user the diff.
-Ask before pushing: the factory branches every job from `origin/<base_branch>`,
-so the install must be on that branch there before the first run.
+The factory branches every job from `origin/<base_branch>`, so what you commit
+here has to be on that branch there before the first run.
+
+- **Local:** the only change to commit is `AGENTS.md` (or `CLAUDE.md`), with
+  `safe-sqlcmd.ps1` if the user chose that. Show the user the diff first, and
+  commit once they agree. Add those files by name, never with `git add -A` or
+  `-f`, and check with `git diff --cached --name-only` that nothing else is
+  staged. Ask before pushing. If the user doesn't want the change committed, say
+  that agents in a job's worktree won't see it.
+- **Committed:** commit the install with a one-line message and show the user
+  the diff. Ask before pushing.
 
 Then tell the user, in a few lines:
 
@@ -906,8 +991,9 @@ Then tell the user, in a few lines:
 A workspace is a folder that holds several repo clones, such as `~/src/acme/`
 with `orders/`, `billing/` and `web/` in it. The factory lives in that folder,
 beside the repos and not inside any of them, so installing it changes no repo
-and needs no commit or push. Each job builds in one repo: intake picks it, or a
-`factory:<repo>` label on the issue fixes it. Its worktree goes in the
+and needs no commit or push. Skip the question about committing the factory's
+files, and step 1's ignore file. Each job builds in one repo: intake picks it,
+or a `factory:<repo>` label on the issue fixes it. Its worktree goes in the
 workspace's `.worktrees/<repo>/<job-number>`. Change the steps above like this:
 
 **0. Check.** Ask which of the clones the factory should build in; suggest the
@@ -1011,9 +1097,9 @@ machines stay with Claude Code's own agents.
 **1. Check.** Ask the user to:
 
 - open the project's root folder as a project in T3 Code, and start the
-  coordinator's thread in that folder itself, not in a new worktree. Children
-  work in the coordinator's folder, `factory/jobs/` lives there, and some
-  providers can't write outside it
+  coordinator's thread in that folder itself, not in a new worktree. A local
+  install isn't in a new worktree at all. Children work in the coordinator's
+  folder, `factory/jobs/` lives there, and some providers can't write outside it
 - sign in to every provider they want, in T3 Code's own settings. No key or
   sign-in ever goes in `config.json`
 
@@ -1071,7 +1157,9 @@ Two things to know when choosing:
 **3. The intake guard.** Intake reads tickets anyone may have written, and T3
 can't take tools away from a child. The guard does. It is a hook that somebody
 adds by hand to `.claude/settings.json` in the project's root: show the user the
-setting in the reference's `docs/t3-code.md` and ask them to add it. Never add it yourself. It
+setting in the reference's `docs/t3-code.md` and ask them to add it. Never add it yourself.
+In a local install it must not be committed: it would run, and fail, in every
+clone without the factory. Step 1 says which settings file to name then. It
 runs before every tool call in the project, and only ever refuses a T3 intake.
 Without it, intake is `blocked` and never sees a ticket; every other role works.
 
@@ -1125,6 +1213,22 @@ version. Some installed files are copied unchanged, and some were tailored to
 this project in step 2. Replace the first kind and merge the second: an update
 must never lose what the install learned about the project. Read this whole
 file first; steps 1 and 2 say which file is which.
+
+**Local or committed.** `git ls-files factory/bin/job` prints the path in a
+committed install and nothing in a local one. Keep it as it is, and don't ask
+again. In a local install:
+
+- First add any line of step 1's ignore file that is missing.
+- Git has no older version to go back to. Before you change a file, copy the
+  whole install (without `factory/jobs/`) to a new folder outside the project.
+  Compare with that copy when you show a diff, and tell the user where it is.
+
+Only when the user asks to make a committed install local: make that copy, add
+step 1's lines to the ignore file, run `git rm -r --cached` on the factory's
+files (it leaves them on disk), and take the factory's lines out of
+`.gitignore`. Show the user the staged changes, commit, and ask before pushing.
+Warn them first: pulling that commit deletes the factory in every other clone,
+and so does switching here to a branch that still has the files, and back.
 
 **Before changing anything.** Stop and tell the user if a `/factory run`
 session is running, or if `factory/bin/job summary` shows a job mid-stage
@@ -1187,9 +1291,10 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
 - **`AGENTS.md`** (or `CLAUDE.md`): check it against step 2's **`AGENTS.md`**
   list and its **Software factory** section. Add only what's missing, and ask
   before changing anything the user wrote.
-- **`.gitignore`** and **labels**: add any line or label step 2 lists that
-  isn't there yet (on GitHub, `gh label create` for each missing label; on
-  Linear, ask the user to create each label `check-tracker` names as missing).
+- **`.gitignore`** (committed install only) and **labels**: add any line or label
+  step 2 lists that isn't there yet (on GitHub, `gh label create` for each
+  missing label; on Linear, ask the user to create each label `check-tracker`
+  names as missing).
 - **T3 Code.** An install from before T3 support gets its files, and nothing
   else changes: add no `t3_targets` or `execution` to its `config.json`, and
   mention **Running agents through T3 Code** only if the user asks about other
@@ -1219,7 +1324,8 @@ worktree.
 **5. Hand over.** Show the user the diff in three groups: replaced files,
 merged files (saying what was kept from this project in each), and config
 changes (including `factory/reference.json` and its `protected_paths` entry).
-Commit on the current branch with a one-line message, and ask before pushing:
-jobs branch from `origin/<base_branch>`, so the update only takes effect there
-once it's pushed. In a workspace, skip the commit and push; the
-workspace isn't a repo.
+In a committed install, commit on the current branch with a one-line message, and
+ask before pushing: jobs branch from `origin/<base_branch>`, so the update only
+takes effect there once it's pushed. In a local install the update takes effect
+at once. Commit only what step 4 allows for one, in the same way. In a
+workspace, skip the commit and push; the workspace isn't a repo.
