@@ -1,6 +1,7 @@
 """Build a disposable single-repo Opal install for live T3 Code tests.
 
 Usage: python3 tests/t3/make_fixture.py <new folder> [--remote <git url>]
+       python3 tests/t3/make_fixture.py <fixture> --update
 
 Writes a tiny app (one Python module, its tests and one page), then installs
 the factory from this checkout: every file INSTALL.md's step 1 lists, with
@@ -12,13 +13,16 @@ It also adds two harmless probes for a T3 child to use: the skill
 `opal-probe`, for Claude (.claude/skills) and Codex (.agents/skills), and
 `probe/mcp_server.py`, a stdio MCP server with one tool, `opal_echo`.
 
-Never point it at a folder that exists: it refuses one.
+Its config.json has T3 targets for every role: Claude Opus 5.6 for the pipeline
+roles, GPT-6.2 Sol for the reviewers. `--update` copies this checkout's factory
+into a fixture made earlier, and commits and pushes it.
+
+Never point it at a folder that exists, but for --update: it refuses one.
 """
 
 import argparse
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +30,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = "opal-probe-skill-7f3a"  # what the skill tells a child to print: proof the skill's file was read
 
+TARGETS = {
+    "opus": {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "medium"}},
+    "sol": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "medium"}},
+}
 APP = {
     "calc.py": '''"""A tiny calculator."""
 
@@ -153,6 +161,30 @@ def install_list():
     return re.search(r"^## 1\. Copy.*?^```\n(.*?)^```", text, re.S | re.M).group(1).split()
 
 
+def install(folder, git_mode):
+    for name in install_list():
+        dest = folder / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((REPO / name).read_bytes().replace(b"\r\n", b"\n") if b"\0" not in (REPO / name).read_bytes()
+                         else (REPO / name).read_bytes())
+    write(folder, "factory/checks.sh", CHECKS)
+    config = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
+    config["protected_paths"].append("factory/reference.json")
+    config["concurrency"] = 20  # seeded jobs hold a slot each
+    config["t3_targets"] = TARGETS
+    config["t3_default_reviewer"] = "sol"
+    config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder", "approver")}
+    if git_mode:
+        config["codehost"] = {"type": "git"}
+    write(folder, "factory/config.json", json.dumps(config, indent=2) + "\n")
+
+
+def commit(folder, message):
+    git(folder, "add", "-A")
+    git(folder, "update-index", "--chmod=+x", *[n for n in install_list() if n.startswith("factory/bin/")], "factory/checks.sh")
+    git(folder, "commit", "-q", "-m", message)
+
+
 def write(folder, name, text):
     path = folder / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,8 +195,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("--remote")
+    parser.add_argument("--update", action="store_true")
     args = parser.parse_args()
     folder = args.folder.resolve()
+    if args.update:
+        if not (folder / "probe/mcp_server.py").exists():
+            sys.exit(f"make_fixture: {folder} isn't a fixture")
+        old = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
+        install(folder, old["codehost"]["type"] == "git")
+        commit(folder, "Update the factory")
+        git(folder, "push", "-q", "origin", "main")
+        return
     if folder.exists():
         sys.exit(f"make_fixture: {folder} exists; name a new folder")
     folder.mkdir(parents=True)
@@ -173,22 +214,10 @@ def main():
     for root in (".claude/skills", ".agents/skills"):
         write(folder, f"{root}/opal-probe/SKILL.md", SKILL)
     write(folder, "probe/mcp_server.py", MCP_SERVER)
-    for name in install_list():
-        dest = folder / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / name, dest)
-    write(folder, "factory/checks.sh", CHECKS)
-    config = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
-    config["protected_paths"].append("factory/reference.json")
-    if not args.remote:
-        config["codehost"] = {"type": "git"}
-    write(folder, "factory/config.json", json.dumps(config, indent=2) + "\n")
+    install(folder, not args.remote)
     git(folder, "init", "-q", "-b", "main")
     git(folder, "config", "core.autocrlf", "false")
-    git(folder, "add", "-A")
-    scripts = [n for n in install_list() if n.startswith("factory/bin/")] + ["factory/checks.sh"]
-    git(folder, "update-index", "--chmod=+x", *scripts)
-    git(folder, "commit", "-q", "-m", "Calculator with the factory installed")
+    commit(folder, "Calculator with the factory installed")
     remote = args.remote
     if not remote:
         bare = folder.with_name(folder.name + "-origin.git")

@@ -138,6 +138,8 @@ Usage:
                                  --search adds the result of a search for a model a shortened list left out
   job t3 check [<job>]           whether every agent the job's stage starts has a T3 target that can run;
                                  without a job, every role in config.json. Exits 1 naming each that can't
+  job t3 next <job>              what the T3 coordinator does about the job now, one line each: DISPATCH an agent, RUN a
+                                 command, WAIT for an agent, HELD for a person, STOP, or DONE with its stage
   job t3 dispatch <job> <agent>  record that an agent the job's stage starts is about to run as a T3 child task, write
                                  its brief (attempts/<attempt>/brief.md), and print the delegate_task call that
                                  starts it. Refused when any agent of the stage can't run, while the agent has an
@@ -3627,7 +3629,7 @@ T3_CATALOG = JOBS / "t3-catalog.json"
 
 def stdin_json():
     try:
-        return json.loads(sys.stdin.read())
+        return t3.unwrap(json.loads(t3.plain_text(sys.stdin.buffer.read())))
     except ValueError as e:
         raise Refused(f"stdin isn't JSON ({e}): pass the T3 tool's result as it came back")
 
@@ -3780,11 +3782,110 @@ def attempt_purpose_note(job, agent):
     return None
 
 
+def t3_supported(agent):
+    """Whether this version runs the role through T3. A reviewer the project added counts as a plain one."""
+    return agent in T3_ROLES or agent.startswith("reviewer-") and agent not in t3.ROLES
+
+
+def current_attempt(job, agent):
+    """The agent's accepted attempt for the job's stage and round, while its file is still the one in place: a
+    spec sent back or an intake asked again has moved it away."""
+    path = job_dir(job["id"]) / t3.output_name(agent, job["round"])
+    for a in reversed(job.get("attempts", [])):
+        if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"]) and a["state"] == "completed":
+            return a if path.exists() and t3.digest(path) == a["output_sha256"] else None
+    return None
+
+
+def failed_tries(job, agent):
+    """How often the agent ended with nothing usable in this stage and round, since it last delivered."""
+    n = 0
+    for a in job.get("attempts", []):
+        if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"]):
+            n = 0 if a["state"] == "completed" else n + (a["state"] == "failed" and not a.get("discarded"))
+    return n
+
+
+def start_line(job, agent):
+    """The `next` line for an agent that has to run: a blocked one first needs a person to put something right."""
+    mine = [a for a in job.get("attempts", []) if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"])]
+    if mine and mine[-1]["state"] == "blocked":
+        return (f"STOP {agent} was blocked: {mine[-1]['why']}. Once that is put right, start it again with "
+                f"`job t3 dispatch {job['id']} {agent}`")
+    return f"DISPATCH {agent}"
+
+
+def t3_next(job):
+    """What a T3 coordinator does about the job now: lines of `DISPATCH`, `RUN`, `WAIT`, `HELD`, `STOP` or `DONE`."""
+    job_id, stage, d = job["id"], job["stage"], job_dir(job["id"])
+    advance_to = lambda to: f"RUN factory/bin/job advance {job_id} {to}"
+    last_round = job["round"] >= job.get("round_limit", 0)
+    lines = []
+    for a in open_attempts(job):
+        if a["state"] == "held":
+            lines.append(f"HELD {a['agent']}: {a['why']} (attempt {a['id']})")
+        elif a["state"] in ("intent", "cancel-requested"):
+            lines.append(f"STOP {a['agent']} is {a['state']}: settle it first, as `job t3 status {job_id}` says")
+        else:
+            lines.append(f"WAIT {a['agent']}: {a['state']} (attempt {a['id']})")
+    busy = {a["agent"] for a in open_attempts(job)}
+    due = [a for a in t3_stage_agents(job) if a not in busy]
+    unsupported = [a for a in t3_stage_agents(job) if not t3_supported(a)]
+    if unsupported:
+        return lines + [f"STOP {job_id} is in {stage}: {', '.join(unsupported)} can't run through T3 Code yet. Go on with "
+                        "a native run (`job lease take --native`)"]
+    if stage == "review":
+        waiting = [a for a in due if job["reviews"].get(a.removeprefix("reviewer-")) not in ("PASS", "CHANGES")]
+        spent = [a for a in waiting if failed_tries(job, a) >= 2]
+        lines += [start_line(job, a) for a in waiting if a not in spent]
+        if lines:
+            return lines
+        if spent:
+            return [advance_to("needs-human --reviewer-failed")]
+        moved = off_gated_commit(job)
+        if blocking_changes(job) and not moved:
+            return [advance_to("needs-human" if last_round else "build")]
+        return [advance_to("needs-human" if moved else "approve")]
+    if lines:
+        return lines
+    if due:
+        agent = due[0]
+        if not current_attempt(job, agent):
+            if failed_tries(job, agent) >= 2:
+                return [f"STOP {agent} ended twice with nothing usable. Look at the attempts in `job t3 status {job_id}`"]
+            return [start_line(job, agent)]
+        line = first_line(d / t3.output_name(agent, job["round"]))
+        if stage == "intake":
+            to = {"DECISION: ACCEPT": "spec", "DECISION: NEEDS-INFO": "needs-info", "DECISION: REJECT": "rejected"}[line]
+            return ([f"RUN factory/bin/route {job_id}"] if to == "spec" else []) + [advance_to(to)]
+        if stage == "spec":
+            return [advance_to("needs-decision" if spec_hold() and spec_decisions(job) else "build")]
+        if stage == "build":
+            return [advance_to("gate" if line == "STATUS: READY" else "needs-human")]
+        return [f"RUN factory/bin/job merge {job_id}" if line == "APPROVE" else advance_to("needs-human")]
+    if stage == "gate":
+        checks = round_dir(job) / "checks.md"
+        h = header(checks) if checks.exists() else {}
+        if h.get("COMMIT") != git(job, "rev-parse", "HEAD").stdout.strip():
+            return [f"RUN factory/bin/gate {job_id}"]
+        return [advance_to("review" if h.get("GATE") == "PASS" else "needs-human" if last_round else "build")]
+    if stage == "merging" and not submitted(job):
+        return [f"RUN factory/bin/job merge {job_id}"]
+    return [f"DONE {stage}"]
+
+
+def cmd_t3_next(job):
+    require_t3_lease()
+    lines = t3_next(sync(job))
+    save(job)
+    print("\n".join(lines))
+
+
 def t3_launchable(job, agent):
     """Refuse a role this job can't start on T3 now, before anything is recorded."""
     due = t3_stage_agents(job)
     require(agent in due, f"{job['id']} is in {job['stage']}, which starts {', '.join(due) or 'no agent'}, not {agent}")
-    unsupported = [a for a in due if a not in T3_ROLES]
+    unsupported = [a for a in due if not t3_supported(a)]
     require(not unsupported, f"{job['id']} is held in {job['stage']}: {', '.join(unsupported)} can't run through T3 Code "
                              "yet. Nothing was started. Finish the stage with a native run (`job lease take --native`)")
     catalog, targets = t3_catalog(), {a: t3_target(job, a) for a in due}
@@ -3833,13 +3934,14 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
     elif last and (last["state"] in t3.OPEN_STATES or last["state"] == "held"):
         raise Refused(f"{agent} already has an attempt: {last['id']} is {last['state']}. See job t3 status {job['id']}")
     require(not not_launched or last, f"{agent} has no attempt to launch again")
-    now_round = [a for a in mine if a["round"] == job["round"]]
     if job["stage"] == "review":
         verdict = job["reviews"].get(agent.removeprefix("reviewer-"))
         require(verdict not in ("PASS", "CHANGES"), f"{agent} already has a verdict in round {job['round']}: {verdict}")
-        tries = [a for a in now_round if a["state"] == "failed" and not a.get("discarded")]
-        require(len(tries) < 2, f"{agent} ended twice with no valid review in round {job['round']}. Run "
+        require(failed_tries(job, agent) < 2, f"{agent} ended twice with no valid review in round {job['round']}. Run "
                                 f"`job advance {job['id']} needs-human --reviewer-failed` once the other reviewers are done")
+    else:
+        require(not current_attempt(job, agent), f"{agent} is done with this step: run job t3 next {job['id']}")
+        require(failed_tries(job, agent) < 2, f"{agent} ended twice with nothing usable: see job t3 status {job['id']}")
     others = sum(len([a for a in j.get("attempts", []) if a["state"] in t3.OPEN_STATES]) for j in peek_jobs())
     most = CONFIG.get("t3_max_tasks", 6)
     require(isinstance(most, int) and not isinstance(most, bool) and most > 0, f"config.json t3_max_tasks must be a whole number above 0, not {json.dumps(most)}")
@@ -3860,7 +3962,7 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
     text = t3.brief(agent, (ROOT / ".claude" / "agents" / f"{agent}.md").read_text(encoding="utf-8"), {
         "header": header_line(job), "attempt": a["id"], "job": job["id"], "round": job["round"], "commit": a["commit"],
         "folder": posix(folder), "output": posix(attempt_output(job, a)), "port": agent_port(job, agent),
-        "purpose": T3_PURPOSE, "note": attempt_purpose_note(job, agent)}, t3.needs(CONFIG, agent))
+        "purpose": T3_PURPOSE, "refused": last["why"] if failed_tries(job, agent) else None, "note": attempt_purpose_note(job, agent)}, t3.needs(CONFIG, agent))
     (folder / "brief.md").write_text(text, encoding="utf-8", newline="\n")
     a["brief_sha256"] = t3.digest(folder / "brief.md")
     keep_t3_target(job, agent, target)
@@ -3920,12 +4022,16 @@ def settle(job, a, reply):
         return "held", "something changed that this role may not change: " + "; ".join(wrong)
     wanted = t3.needs(CONFIG, a["agent"])
     try:
-        access = json.loads((folder / "access.json").read_text(encoding="utf-8"))
+        access = json.loads(t3.plain_text((folder / "access.json").read_bytes()))
     except FileNotFoundError:
         access = None
     except (OSError, ValueError) as e:
         return "failed", f"access.json can't be read: {e}"
-    line = first_line(out)
+    try:
+        text = t3.plain_text(out.read_bytes()).replace("\r\n", "\n") if out.exists() else None
+    except (OSError, ValueError) as e:
+        return "failed", f"{out.name} can't be read as UTF-8: {e}"
+    line = None if text is None else text.split("\n", 1)[0].strip()
     gone = t3.missing_needs(wanted, access) if any(wanted.values()) else []
     if gone and access is not None:
         return "blocked", f"{a['agent']} is missing: {'; '.join(gone)}"
@@ -3938,10 +4044,10 @@ def settle(job, a, reply):
     if not t3.valid_first_line(a["agent"], line):
         return "failed", f"{out.name} starts with {line[:80]!r}"
     dest = d / t3.output_name(a["agent"], a["round"])
-    a["output_sha256"] = t3.digest(out)
     dest.parent.mkdir(exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
-    shutil.copyfile(out, tmp)
+    tmp.write_text(text, encoding="utf-8", newline="\n")  # the text, however the child's shell encoded it
+    a["output_sha256"] = t3.digest(tmp)
     until_allowed(lambda: tmp.replace(dest))
     return "completed", None
 
@@ -3949,6 +4055,7 @@ def settle(job, a, reply):
 def cmd_t3_update(job, a, data):
     """Record what T3 says of an attempt's task now (stdin), and settle the attempt once the child has stopped."""
     require_t3_lease()
+    t3.check_whole(data)
     report = t3.read_report(data)
     require(a["thread"], f"{a['id']} isn't tied to a task yet: use job t3 bind")
     require(report["thread"] == a["thread"] and (report["task"] in (None, a["task"]) or a["task"] is None),
@@ -4191,6 +4298,8 @@ def cmd_t3(args):
     elif len(args) == 3 and args[0] == "discard":
         job = resolve(args[1])
         cmd_t3_discard(job, find_attempt(job, args[2]), sys.stdin.read())
+    elif len(args) == 2 and args[0] == "next":
+        cmd_t3_next(resolve(args[1]))
     elif args[:1] == ["status"] and len(args) <= 2:
         cmd_t3_status([resolve(args[1])] if len(args) == 2 else peek_jobs(), len(args) == 2)
     elif len(args) == 2 and args[0] == "beat":

@@ -179,6 +179,14 @@ FIRST_LINES = {
 }
 
 
+def plain_text(data):
+    """Bytes a child or a coordinator's shell wrote, as text. Windows PowerShell puts a byte-order mark in front of
+    UTF-8, and its `>` can write UTF-16: the same text all the same."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig")
+
+
 def valid_first_line(agent, line):
     return bool(re.fullmatch(FIRST_LINES.get(agent, r"VERDICT:\s*(PASS|CHANGES)"), line or ""))
 
@@ -264,7 +272,8 @@ def brief(agent, agent_md, facts, wanted):
            + (" when you start." if what["commits"] else " when you start and when you finish.")] if facts["commit"] else []),
         *([f"- Port: {facts['port']}"] if facts["port"] else []),
         f"- Your output file: {facts['output']}",
-        *([facts["note"]] if facts.get("note") else []), "",
+        *([facts["note"]] if facts.get("note") else []),
+        *([f"- An earlier try at this step wasn't accepted: {facts['refused']}"] if facts.get("refused") else []), "",
         f"The role instructions call that file `{target.rsplit('/', 1)[-1]}` in the job folder. Write it at the path above "
         f"instead. Opal checks it and puts it at `{target}` itself. Never write to that place.", "",
         "## Before you start", "",
@@ -284,6 +293,7 @@ def brief(agent, agent_md, facts, wanted):
     lines += [
         "", "## Limits", "",
         f"- You may change: {what['writes']}, and access.json beside your output file. Nothing else, in any folder.",
+        "- Write files as UTF-8.",
         "- Do the work yourself in this session. Start no other agents or tasks, and no watchers.",
         "- When a command is refused, or needs an approval you don't get, don't look for another way to do the same "
         "thing. Stop, and reply `BLOCKED: <the exact action>: <the exact message>`.",
@@ -468,6 +478,30 @@ def guard(root, attempt, tool, given):
 # coordinator that took over learns how a task ended.
 
 STOPPED = {"completed", "interrupted", "failed", "cancelled", "rolled_back"}
+
+
+SETTLING = ("status", "workState", "hasPendingChildRuns", "providerInstanceId", "model", "executedModel", "pendingApproval",
+            "hasPendingQuestion")
+
+
+def unwrap(data):
+    """A tool's result out of the envelope some clients hand it over in."""
+    if isinstance(data, dict) and isinstance(data.get("structuredContent"), dict):
+        return data["structuredContent"]
+    content = data.get("content") if isinstance(data, dict) else None
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
+        try:
+            return json.loads(content[0]["text"])
+        except ValueError:
+            pass
+    return data
+
+
+def check_whole(data):
+    """Refuse a task_status result with a field left out: a missing executedModel isn't the same as T3 not naming one."""
+    gone = [k for k in SETTLING if k not in data] if isinstance(data, dict) and "taskId" in data else []
+    if gone:
+        raise T3Error(f"that task_status result has no {', '.join(gone)}: pass every field the skill lists, null included")
 
 
 def read_report(data):
