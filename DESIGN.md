@@ -1,9 +1,9 @@
 # Design
 
 How the factory works, and why it's built this way. The source is small
-enough to read in one sitting: one skill, eight agents, three scripts, five
-small modules (tracker, code host, workspace, deliverables, patches) and a
-config file.
+enough to read in one sitting: two skills, ten agents, a few scripts, seven
+small modules (tracker, code host, workspace, deliverables, patches, routing,
+T3 Code) and a config file.
 
 ## The idea
 
@@ -26,6 +26,8 @@ skim a job on the dashboard and read the detail only where it matters.
 | Deliverables | `factory/lib/deliverables.py` | Files a job hands over instead of, or as well as, code: SQL scripts and data the team runs by hand. |
 | Patches | `factory/lib/patches.py` | The diffs kept in a job's folder: what each round was judged on, and what landed. |
 | Orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
+| T3 coordinator | `.claude/skills/factory-t3/SKILL.md`, `factory/lib/t3.py` | The same steps with each agent as a T3 Code child task, on the provider and model `config.json` gives its role. |
+| Routing | `factory/lib/routing.py` | Which model, effort and T3 target each role gets. |
 | Agents | `.claude/agents/*.md` | One file per role. Each reads files, writes exactly one file, and replies with one line. |
 | State | `factory/jobs/<job-id>/` | `job.json`, its history in `events.jsonl`, plus every agent's file. Gitignored, local to the machine running the factory. |
 | Spine | `factory/bin/job`, `gate`, `route` | Deterministic. `job` is the only writer of `job.json` and refuses illegal moves. |
@@ -482,6 +484,29 @@ models and plans, so the pages and `job summary` show both. The orchestrator's
 own tokens are still unattributed to any job. The transcript format isn't a
 documented interface, so a Claude Code update could break this.
 
+**T3 Code runs the agents, not the factory.** Claude Code's Agent tool runs
+only Claude. T3 Code can start a child task on any provider, so a T3 thread can
+be the orchestrator instead (`docs/t3-code.md`). Everything deterministic
+stays in the scripts: Python can't call T3's tools, so the coordinator passes
+their results to `job t3`, which decides what they mean. Four things follow
+from T3 being a separate system that can lose, delay or repeat a message:
+
+- An attempt is saved before its child is launched, and its id is the launch's
+  request id and part of the child's thread name. After a crash the child can
+  be found, so a second one is never started on a guess.
+- A child writes in its own `attempts/<id>/`. Only `job t3 update` puts the file
+  where the rest of the factory reads it, and only while the attempt is the
+  current one. A late or cancelled child can't change a round.
+- A child is trusted for its judgment and nothing else. Which model ran comes
+  from T3, what was changed from the disk, and what intake was refused from the
+  guard's log.
+- The lease belongs to the T3 thread. A child has a thread of its own, so it
+  can't renew or take the lease. A coordinator's turn ends while its children
+  work, so a small process keeps the lease fresh for a limited time.
+
+A role that can't run is an error, never a reason to use another model or to
+leave a reviewer out.
+
 **A job records what replaying it needs.** Grading the factory on past jobs
 means putting a repo back the way an agent saw it, after the branch is merged
 and deleted. So `factory/bin/job` saves these in `job.json`:
@@ -508,7 +533,8 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   also have `intake_sha` and `intake_dirty`, in the shape above, read again
   right before that spawn. Intake can run more than once (after a question to
   the author, a park or a respawn), so to find the commit an attempt read, look
-  on that attempt's intake record or event; the top-level values are from
+  on that attempt's intake record or event (a T3 attempt's record also has `t3`: its
+  attempt id, target, options and the hash of its brief); the top-level values are from
   `job create`. A record or event from before these two were added has neither,
   which means unknown: for such a job only the top-level values exist, and they
   are the first attempt's.

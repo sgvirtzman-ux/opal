@@ -16,7 +16,7 @@ simulates Windows; it can't run there). One suite uses more when it's there:
 `test_floor.py` runs the floor page's logic under `node` if `node` is on PATH.
 
 ```bash
-python3 tests/run_all.py              # everything; GitHub regression against HEAD
+python3 tests/run_all.py              # everything; the regressions against HEAD
 python3 tests/run_all.py origin/main  # regression against another ref
 python3 tests/test_workspace.py       # one suite, with each check printed
 ```
@@ -57,6 +57,7 @@ python3 tests/test_workspace.py       # one suite, with each check printed
 | `test_t3_spec_approver.py` | The spec writer and the approver through T3: separate targets, the spec hold (approved and sent back), decisions that are missing, malformed or from an earlier round, a head that moved before, during and after the decision, a protected path, a files-only job |
 | `test_t3_intake.py` | Intake through T3: its limits seen working before it is told of a ticket, sessions with no guard or half of one, tickets that ask for commands, secrets, config changes and other tools with a stand-in child that obeys them (every call goes through the real `t3-guard`, and every command is inert), each decision with its routing and commit evidence, and cancel, retry and interruptions between its two turns |
 | `test_t3_builder.py` | The builder through T3 and the whole loop, with a stand-in child working in a real worktree and a real bare origin: failing and busy gates, CHANGES back to the builder in its own thread, a fresh builder when that can't be used, pushes that are refused or wait for approval, work never done or pushed twice, branches it may not rewrite, files-only jobs, round limits, and one ticket from intake to handoff through two coordinators |
+| `test_t3_native.py` | A job Claude Code's own agents did, before and after a change: `job sync` and `job summary` at a git ref (default HEAD) and in the working tree, on identical copies of one finished job with fixed transcripts. Usage, cost, provenance, intake commit and prompt hashes, output and events must be the same, and a new native spawn must record the same fields |
 | `test_t3_history.py` | What a person sees of T3 attempts: the board's list of tries, its cards and its totals (the page's script under `node`, if that is on PATH) and `job summary`, for mixed providers, retries, a wrong or unreported model, attempts that wait, labels that carry markup, unknown and partial cost, and jobs from before T3 |
 | `test_github.py` | Regression: the GitHub Issues + PRs setup behaves exactly as at a git ref (default `HEAD`) |
 

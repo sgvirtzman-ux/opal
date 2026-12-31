@@ -460,7 +460,8 @@ def guard_failure(log):
     hook, never by the child: a session without the hook has none, whatever the child says."""
     if not log:
         return ("the guard saw nothing of this session, so nothing limits it. Either the project's Claude settings don't run "
-                "factory/bin/t3-guard before every tool call (docs/t3-code.md has the setting), or this provider doesn't run "
+                "factory/bin/t3-guard before every tool call (docs/t3-code.md in the factory's reference repository "
+                "has the setting), or this provider doesn't run "
                 "that hook, and intake needs a target that does")
     let = sorted({x["tool"] for x in log if x["allowed"]})
     if let:

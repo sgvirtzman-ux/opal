@@ -129,6 +129,10 @@ and another session may take the lease over.
   prints `LEASE: TAKEN watch=on` or `watch=off`. When it exits non-zero, tell
   the user its message and stop: no update check, no dashboard, no queue read.
   When it warns that it took over a stale lease, pass the warning on.
+  When it says `config.json` `execution` is `t3`, agents run through T3 Code in
+  this project: pass its message on and stop. Add `--native` only when the user
+  asks for a run on Claude Code's own agents, and then to every `lease take` of
+  the run.
 - **Reading it.** `factory/bin/job lease` prints who holds it (`(this
   session)` when you do), whether the run is in watch mode (`watch`), the
   watcher's task id (`watcher`) and its ignore list (`ignore`).
