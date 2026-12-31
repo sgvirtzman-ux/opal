@@ -36,7 +36,8 @@ output file. Every other tool is refused, ones the guard has never heard of
 included.
 
 Someone has to add the hook by hand, to `.claude/settings.json` in the project's
-root. If the file has a `hooks` section already, add the entry to it:
+root. In a local install, where the factory isn't committed, don't commit the hook
+either: if Git tracks that file, use `.claude/settings.local.json`. If the file has a `hooks` section already, add the entry to it:
 
 ```json
 {

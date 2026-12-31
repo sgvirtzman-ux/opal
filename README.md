@@ -29,6 +29,11 @@ code live (one repo, or a folder of several clones), copies the skill, agents, s
 commands, tailors the reviewers to your stack, creates the labels, and checks
 that `checks.sh` passes on `main`.
 
+Start in the project's root folder, not in a new worktree. The factory's files
+stay local by default: Git ignores them, and only a section in `AGENTS.md` is
+committed, after you have seen it. The agent asks whether you would rather
+commit the whole install, so that your team shares one factory.
+
 You need Claude Code 2.1.257 or later, `python3` 3.10 or later, and a git
 remote you can push to. For GitHub PRs or GitHub Issues you also need an
 authenticated [`gh`](https://cli.github.com/); for Jira, an Atlassian API
@@ -329,7 +334,7 @@ The installer offers it when agents need to read SQL Server, copies the
 script, sets its environments and databases, puts placeholder configs in the
 config folder for you to add the password to, and names it in `AGENTS.md`
 with one exact command form. Every environment that needs approval gets an
-`ask` rule on that form in `.claude/settings.json`, so Claude Code prompts
+`ask` rule on that form in Claude Code's project settings, so Claude Code prompts
 before each call, even one an agent makes against its instructions:
 
 ```json

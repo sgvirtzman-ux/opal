@@ -529,7 +529,8 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   `config_sha256` and `skill_sha256`, the hashes of the agent's file,
   `config.json` and `SKILL.md`; and `factory_commit`, the commit checked out in
   the folder that holds `factory/`, with `factory_dirty` `true` when any of the
-  three files isn't as that commit has it. A workspace folder that isn't a git
+  three files isn't as that commit has it. In a local install no commit has
+  them, so it is always `true`, and the hashes say what ran. A workspace folder that isn't a git
   repo has `null` for both. An intake spawn's record, and its `spawn` event,
   also have `intake_sha` and `intake_dirty`, in the shape above, read again
   right before that spawn. Intake can run more than once (after a question to
