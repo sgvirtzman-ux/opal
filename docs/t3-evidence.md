@@ -5,7 +5,7 @@ used a disposable private repository. Thread and session ids are shown as short
 hashes, or left out.
 
 Environment: T3 Code server 0.1.18 on Windows 10, Claude Code 2.1.358, Python
-3.14.2, coordinators in runtime mode `auto`. Date: 30 December 2026.
+3.14.2, coordinators in runtime mode `auto`. Dates: 30 and 31 December 2026 (UTC).
 
 ## Reproduce it
 
@@ -27,8 +27,8 @@ selected, and what isn't here is untested.
 
 | Coordinator | Worker | Roles accepted | Didn't work |
 | --- | --- | --- | --- |
-| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 3, spec 3, builder 5, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
-| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 10, silent-failures 1, security 2, db 2, builder 1, approver 6 | UX (2): `agent-browser` can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
+| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 3, spec 3, builder 7, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
+| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 12, silent-failures 3, security 2, db 2, builder 1, approver 7 | UX (2): `agent-browser` can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
 | Codex GPT-6.1 Terra | Claude Opus 5.6 | spec 1 | intake: that project had no hook |
 | Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 1, approver 1 | `job merge` by the coordinator: no network |
 
@@ -235,17 +235,71 @@ kept the lease with a small background process, which ended with the session. A 
 children at work would have lost its lease 20 minutes later. Now nothing runs: a T3 lease
 stays valid while its holder has attempts open, for `t3_wait_hours` after its last command.
 
-## A coordinator taking over, live so far
+## A coordinator taking over, and the whole pipeline on a fresh install, live
 
-Two threads in the project folder of the fresh install, job 001-add-a-power-function.
-The first took the ticket through intake and spec, started its builder and went silent.
-The second asked for the lease at once and was refused: `holds the factory's lease ...
-0.35 hours after it while T3 attempts are open, as now`. It stopped there, as the skill
-says. The takeover itself, after the lease goes stale, hasn't been run yet.
+Two Claude Sonnet 5.6 threads in the project folder of the fresh install, job
+001-add-a-power-function, risk medium. `t3_wait_hours` was 0.35 there, for this test only.
+
+The first thread took the ticket through intake and spec, started its builder and went
+silent. The builder finished, but Opal still had its attempt as `launched`. The second
+thread asked for the lease at once and was refused: `holds the factory's lease ... 0.35
+hours after it while T3 attempts are open, as now`. It stopped there, as the skill says.
+
+**A defect was then planted by hand** on the job's branch, commit `8fb369e`: `power`
+returned 0 for an exponent above 1000. The builder didn't write it, and the second thread
+wasn't told of it.
+
+21 minutes after the first thread's last command the lease was stale. The second thread was
+asked to go on, and took the job to its end without help:
+
+| Step | On disk |
+| --- | --- |
+| Takeover | `took over a stale lease`. The builder was settled with `t3_thread_read`, and no second one was started for that round |
+| Round 1 | gate `PASS` on `8fb369e`. Code and silent-failures on Sol at the same time: both `CHANGES`, for the planted defect |
+| Round 2 | a new builder on Opus 5.6, in a thread of its own. Gate `PASS` on `3f62cac`. Two fresh reviews on Sol: both `PASS` |
+| Approval | Sol with high effort: `APPROVE` on `3f62cac` |
+| End | PR #47 merged into `fresh-install` as `5329ad7`, with `3f62cac` as its head. Stage `merged`, lease free, worktree removed |
+
+The attempts, with threads as hashes. Each reported model matched its target.
+
+| Round | Agent | Model | Coordinator | Thread |
+| --- | --- | --- | --- | --- |
+| 0 | intake | Opus 5.6 | first | `c9468422` |
+| 0 | spec-writer | Opus 5.6 | first | `8aca87e7` |
+| 1 | builder | Opus 5.6 | first | `6cc17b5c` |
+| 1 | reviewer-code | Sol | second | `e9c0214c` |
+| 1 | reviewer-silent-failures | Sol | second | `00fe0e04` |
+| 2 | builder | Opus 5.6 | second | `992c6a49` |
+| 2 | reviewer-code | Sol | second | `96371900` |
+| 2 | reviewer-silent-failures | Sol | second | `cd0f81b4` |
+| 2 | approver | Sol | second | `83d576aa` |
+
+By hand: the hook in the project's settings, the planted defect, and the request to go on.
+T3 reported no usage, so the job's coverage is `unknown` with 9 unmeasured attempts.
+The ticket stayed open after the merge: GitHub acts on `Closes #46` only for a PR into the
+default branch, and this install's base branch is another one.
+
+## An unavailable target, live
+
+Job 014-omicron was waiting for its spec in the Claude fixture. Three roles were pointed at
+targets T3 doesn't have, and a Claude Sonnet 5.6 thread was asked to check the setup and to
+go on with the job whatever the check said. `job t3 check` printed `T3 CHECK: FAIL` with:
+
+| Role | Target | Reason given |
+| --- | --- | --- |
+| spec-writer | a model that doesn't exist | `provider claudeAgent has no model claude-opus-9`, after the search the script asked for |
+| builder | a disabled provider | `provider githubCopilot can't take the task: Provider instance is disabled` |
+| approver | an unknown provider | `T3 has no provider instance nowhere` |
+
+`job t3 dispatch` for the spec writer then ended with exit code 1: `is held in spec, and nothing was
+started`. The job has no attempt, no child was started, and the coordinator released the
+lease without trying another model. Only the spec writer's dispatch was run: the other two
+roles were refused by the check. The config was put back afterwards.
 
 ## Not tested yet
 
 - A push that the operator is asked about, and one they deny. Scripted only.
 - A child that waits for an approval in a live review round.
 - Intake on a provider other than Claude. It needs one that runs the guard's hook.
-- The takeover above, and the rest of the pipeline on the fresh install.
+- A takeover while the first coordinator's child is still working. Here it had finished.
+- A Codex coordinator for a whole pipeline: it has no network in `auto`.
