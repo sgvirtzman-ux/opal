@@ -2243,6 +2243,7 @@ def advance(job, stage, force=False, reviewer_failed=False, approve_spec=False):
     if stage != "merged":  # merged elsewhere is a fact, whoever is still at work
         require_no_open_attempts(job, f"{old} → {stage}")
         check_accepted_files(job)
+        require_t3_result(job)
     d = job_dir(job["id"])
     decision = header(d / "intake.md").get("DECISION") if (d / "intake.md").exists() else None
     # Scope is the brief for what gets built: the ticket gets it on ACCEPT only.
@@ -3474,16 +3475,15 @@ def cmd_approve_spec(job):
     print(f"{job['id']}: spec approved, build (round {job['round']})")
 
 
-def cmd_spec_approval(job):
+def spec_approval_line(job):
     """The approver's line on the operator's approval of a held spec: valid while spec.md is the file they approved."""
     approval = job.get("spec_approval")
     if not approval:
-        print("Spec approval: none.")
-    elif spec_sha256(job) == approval["sha256"]:
-        print(f"Spec approval: valid. @{approval['by']} approved spec.md (sha256 {approval['sha256'][:12]}) "
+        return "Spec approval: none."
+    if spec_sha256(job) == approval["sha256"]:
+        return (f"Spec approval: valid. @{approval['by']} approved spec.md (sha256 {approval['sha256'][:12]}) "
               f"at {approval['at']}; its Decisions needed are settled.")
-    else:
-        print(f"Spec approval: stale. spec.md changed after @{approval['by']} approved it at {approval['at']}.")
+    return f"Spec approval: stale. spec.md changed after @{approval['by']} approved it at {approval['at']}."
 
 
 def cmd_outcome(job):
@@ -3714,7 +3714,7 @@ def t3_problems(catalog, targets):
 #   held              it can't be trusted (wrong model, a file it may not touch): a person looks first
 #   stale             it ended after its round or stage had passed
 
-T3_ROLES = tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
+T3_ROLES = ("spec-writer", "approver") + tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
 T3_WAIT_HOURS = 4  # how long the heartbeat outlives the coordinator's last command
 T3_PURPOSE = ("The operator of this repository's software factory (Opal) started this run in T3 Code and set it up to "
               "give its steps to child tasks.")
@@ -3845,10 +3845,29 @@ def cmd_t3_cleanup(job, a):
 
 def attempt_purpose_note(job, agent):
     """What this role needs to know beyond the header."""
-    names = advisory(job)
+    names, notes, d = advisory(job) if job["agents"] else [], [], job_dir(job["id"])
+    if agent == "spec-writer":
+        newest = lambda kind: max(d.glob(f"{kind}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0), default=None)
+        feedback, spec = newest("feedback"), newest("spec")
+        if feedback and spec:  # needs-decision → spec keeps the spec the operator saw as spec-<m>.md
+            notes.append(f"- The operator sent the spec back: read {posix(feedback)} and the earlier {posix(spec)}, and write "
+                         "a new spec.")
+    if agent == "approver":
+        notes.append(f"- PR: {'#' + str(job['pr']) if job['pr'] else 'none'}. Final round: {job['round']}.")
+        notes.append(f"- {spec_approval_line(job)}")
     if agent in ("builder", "approver") and names:
-        return f"- Advisory reviews: {', '.join(names)}."
-    return None
+        notes.append(f"- Advisory reviews: {', '.join(names)}.")
+    return "\n".join(notes) or None
+
+
+def require_t3_result(job):
+    """In a T3 run, a job leaves a one-agent stage only on what that stage's own attempt wrote. A file left from an
+    earlier round, or written by hand, reads the same."""
+    lease = read_lease() or {}
+    agents = t3_stage_agents(job)
+    if lease.get("execution") == "t3" and lease["holder"] == session_id() and job["stage"] != "review" and agents:
+        require(current_attempt(job, agents[0]), f"{job['id']}: {agents[0]} has no accepted result for {job['stage']} round "
+                                                 f"{job['round']}: run job t3 next {job['id']}")
 
 
 def t3_supported(agent):
@@ -4529,7 +4548,7 @@ def main(argv):
         elif cmd == "approve-spec" and len(args) == 1:
             cmd_approve_spec(resolve(args[0]))
         elif cmd == "spec-approval" and len(args) == 1:
-            cmd_spec_approval(resolve(args[0]))
+            print(spec_approval_line(resolve(args[0])))
         elif cmd == "outcome" and len(args) == 1:
             cmd_outcome(resolve(args[0]))
         elif cmd == "label" and len(args) == 2:

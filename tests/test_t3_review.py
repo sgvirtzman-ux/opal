@@ -2,7 +2,7 @@
 from a gated job to the next stage, a parallel round of every lens with one waiting for approval, advisory
 verdicts, a round held whole when any lens can't run, blocked and failed reviewers, a head that moved, cancel and
 resume, and the skill's own text. GitHub issues (fake `gh`), git mode."""
-import json, os, re, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import REPO, Checks
@@ -71,7 +71,7 @@ r = f.act(COORD, "advance", j, "approve")
 check("and can't be moved on early", r.returncode == 1 and f.state(j)["stage"] == "review", said(r))
 verdict(j, kids["security"], "security")
 check("advisory CHANGES don't send it back", run(j) == f"RUN factory/bin/job advance {j} approve")
-check("and it stops at the approver", next_(j)[0].startswith("STOP ") and "approver" in next_(j)[0], next_(j))
+check("and the approver is next", next_(j) == ["DISPATCH approver"], next_(j))
 
 # ---- All of a round or none --------------------------------------------------------------
 off = catalog(); off["providers"][1].update(canRunChildTask=False, constraints=["Provider instance is disabled."])
@@ -115,6 +115,21 @@ r = f.act(COORD, "lease", "release")
 check("a stopped run leaves no open attempt and no lease", r.returncode == 0 and "no T3 attempts are open" in f.act(COORD, "t3", "status").stdout)
 f.start(OTHER)
 check("another thread resumes with only the lens that's missing", next_(j, OTHER) == ["DISPATCH reviewer-silent-failures"], next_(j, OTHER))
+
+# ---- The fixture the live tests use ----------------------------------------------------------------
+from support import workdir
+made = workdir("t3-fixture") / "app"
+r = subprocess.run([sys.executable, str(REPO / "tests/t3/make_fixture.py"), str(made)], capture_output=True, text=True, env=f.env)
+c = json.loads((made / "factory/config.json").read_text(encoding="utf-8")) if r.returncode == 0 else {}
+check("it builds, with a target for every role", r.returncode == 0 and c["agent_models"]["approver"]["t3"] == "sol-approver"
+      and c["surface_reviewers"]["ui"]["ux"]["t3"] == "opus" and c["t3_default_reviewer"] in c["t3_targets"], said(r))
+ran = lambda *a: subprocess.run([sys.executable, *a], capture_output=True, text=True, cwd=made, env=dict(f.env, T3CODE_THREAD_ID=COORD))
+ran("factory/bin/job", "lease", "take", "--t3")
+r = subprocess.run([sys.executable, "factory/bin/job", "t3", "catalog"], input=json.dumps(CATALOG), capture_output=True, text=True, cwd=made,
+                   env=dict(f.env, T3CODE_THREAD_ID=COORD)); r = ran("factory/bin/job", "t3", "check")
+check("and every one can run", r.returncode == 0, said(r))
+r = subprocess.run([sys.executable, str(REPO / "tests/t3/make_fixture.py"), str(made), "--update"], capture_output=True, text=True, env=f.env)
+check("an update with nothing new says so, and changes nothing", r.returncode == 0 and "nothing to update" in r.stdout, said(r))
 
 # ---- The skill ------------------------------------------------------------------------------------
 skill = (REPO / ".claude/skills/factory-t3/SKILL.md").read_text(encoding="utf-8")
