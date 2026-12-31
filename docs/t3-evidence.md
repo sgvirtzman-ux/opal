@@ -329,8 +329,9 @@ an empty queue. The watcher was `job watch --idle`, a background task of its ses
 
 **T3 can refuse a message to a thread that watches.** After about two hours it answered "Stop
 watching." twice with `Claude has background or scheduled work that this model or setting change
-would cancel`. Nobody had changed the thread's model or options, and what had changed isn't known.
-The watcher wasn't affected. After T3's Stop, messages worked again.
+would cancel`. The operator had changed some of T3 Code's settings in the meantime, which is the
+likely cause. It wasn't reproduced. The watcher itself ran on. After T3's Stop, messages worked
+again.
 
 ## The end-to-end suites
 

@@ -1219,7 +1219,7 @@ every open ticket in the queue, `concurrency` jobs at a time, and then ends:
 | `STOP ... was blocked` | A child lacked something and changed nothing. Put that right, then start it again |
 | `HELD ...` | A child ran on another model, or changed something its role may not. Look at it, then `job t3 discard` |
 | `WAIT ...: waiting-approval` | Answer it in the child's thread in T3 Code |
-| `Claude has background or scheduled work that this model or setting change would cancel` | T3's own message, to a thread that watches. Press Stop in the thread, which ends the watcher, then ask it to go on with the run or to stop watching |
+| `Claude has background or scheduled work that this model or setting change would cancel` | T3's own message, to a thread that watches, probably after a change in T3 Code's settings. The watcher still runs. To talk to the thread again, press Stop in the thread, which ends the watcher, then ask it to go on with the run or to stop watching |
 | `may have started` | The coordinator died between two steps. The message says how to find out |
 | `session t3:... holds the factory's lease` | Another thread runs the factory. Its lease goes stale 20 minutes after its last command, or `t3_wait_hours` after it while its children work |
 
