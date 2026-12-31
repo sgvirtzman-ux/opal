@@ -195,6 +195,14 @@
     overflow-wrap: anywhere;
   }
 
+  .hint.you { color: var(--human); }
+  .mark { display: block; color: var(--muted); }
+  .mark.good { color: var(--pass); } .mark.wait { color: var(--active); } .mark.stop { color: var(--changes); } .mark.you { color: var(--human); }
+  .scroll { overflow-x: auto; }
+  .attempts { width: 100%; font-size: 12px; }
+  .attempts td { vertical-align: top; overflow-wrap: anywhere; min-width: 9ch; }
+  .attempts small { display: block; color: var(--muted); font-size: 11px; }
+
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
   @media (prefers-reduced-motion: reduce) { .pulse, .chip.wait { animation: none; } }
@@ -377,6 +385,12 @@ let repoColors = new Map()
 // config.json `done_compact_days` and `done_hide_days`: how long a finished job
 // shows in full, then compact, before it leaves the board. Missing or null: never.
 let doneDays = { compact: null, hide: null }
+// Who works a column. With T3 targets in config.json, intake's and the spec writer's models are those.
+let roleModels = {}
+const whoOf = (c) => {
+  const role = { Intake: 'intake', Spec: 'spec-writer' }[c.label]
+  return roleModels[role] ? `${role} · ${roleModels[role]}` : c.who
+}
 const days = (v) => typeof v === 'number' && v >= 0 ? v : null
 
 async function loadConfig() {
@@ -386,6 +400,8 @@ async function loadConfig() {
     const own = typeof r?.color === 'string' && CSS.supports('color', r.color) ? r.color : null
     return [name, own || REPO_COLORS[n] || hashColor(name)]
   }))
+  roleModels = config.execution !== 't3' ? {} : Object.fromEntries(['intake', 'spec-writer'].map((role) =>
+    [role, config.t3_targets?.[config.agent_models?.[role]?.t3]?.model]))
   doneDays = { compact: days(config.done_compact_days), hide: days(config.done_hide_days) }
 }
 
@@ -485,9 +501,75 @@ function shortTokens(n) {
 }
 
 // `14.4k tokens / $1.23`, or the cost alone for a job with no count.
-function spend(cost, tokens) {
+function spend(cost, tokens, coverage) {
+  if (coverage === 'unknown') return 'cost unknown'
   const money = `$${Number(cost).toFixed(2)}`
-  return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+  const text = Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+  return coverage === 'partial' ? `${text} (partial)` : text
+}
+
+// What a list's total covers. T3 Code reports no usage, so a job with `usage_coverage` has work no figure here
+// counts: `unknown` when nothing was counted at all, `partial` when something was, null when nothing is missing.
+function coverage(jobs) {
+  if (!jobs.some((j) => j.usage_coverage)) return null
+  return jobs.some((j) => Number(j.cost_usd) > 0 || j.tokens > 0) ? 'partial' : 'unknown'
+}
+
+const spendOf = (job) => spend(job.cost_usd, job.tokens, job.usage_coverage?.status)
+
+// ---- Attempts: who did what, on which model ---------------------------------
+//
+// job.json `attempts` has the tries that ran through T3 Code. `provenance` has every spawn, so the ones without a
+// `t3` part are Claude Code's own agents. Names, models and reasons can come from a provider or a child: all text
+// here goes through esc().
+
+const ATTEMPT_STATE = {
+  intent: ['starting', 'wait'], launched: ['working', 'wait'], ready: ['limits checked', 'wait'], released: ['sent its ticket', 'wait'],
+  'waiting-approval': ['waiting for your approval', 'you'], 'waiting-input': ['waiting for your answer', 'you'],
+  'cancel-requested': ['stopping', 'wait'], completed: ['done', 'good'], failed: ['failed', 'stop'], blocked: ['blocked', 'stop'],
+  cancelled: ['cancelled', ''], held: ['held: needs you', 'you'], stale: ['too late to count', ''],
+}
+const MODEL_CHECK = { match: ['as asked', 'good'], mismatch: ['not what was asked', 'stop'], unverified: ['not reported', ''] }
+
+// One line for the card: what its T3 attempts wait for, or null when nothing needs saying.
+function attemptNote(job) {
+  const last = new Map((job.attempts || []).map((a) => [a.agent, a])) // each agent's newest
+  const now = [...last.values()].filter((a) => a.stage === job.stage && a.round === job.round)
+  const say = (state, text) => {
+    const who = now.filter((a) => a.state === state).map((a) => a.agent)
+    return who.length ? `${who.join(', ')} ${text}` : null
+  }
+  return say('held', 'held: its result needs a look') || say('waiting-approval', 'waiting for your approval in T3 Code')
+    || say('waiting-input', 'waiting for your answer in T3 Code') || say('blocked', 'blocked: see its attempt')
+}
+
+function attemptRows(job) {
+  const t3 = (job.attempts || []).map((a) => ({
+    agent: a.agent, round: a.round, n: a.n, provider: a.target?.providerInstanceId, asked: a.target?.model, options: a.options,
+    ran: a.executed || null, check: MODEL_CHECK[a.model_check] ? a.model_check : 'unverified', state: a.state, why: a.why, t: a.created,
+  }))
+  const native = (job.provenance || []).filter((p) => !p.t3).map((p) => ({
+    agent: p.agent, round: p.round, provider: 'Claude Code', asked: p.model || 'its own default', options: p.effort ? { effort: p.effort } : null, t: p.t,
+  }))
+  return [...t3, ...native].sort((a, b) => String(a.t).localeCompare(String(b.t)))
+}
+
+function attemptsView(job) {
+  const mark = ([text, cls]) => `<span class="mark ${cls}">${esc(text)}</span>`
+  const rows = attemptRows(job).map((a) => {
+    const options = Object.entries(a.options || {}).filter(([, v]) => v !== false && v !== 'default').map(([k, v]) => `${k} ${v}`).join(', ')
+    const known = a.state !== undefined
+    return `<tr><td>${esc(a.agent)}<small>${a.round ? `round ${esc(a.round)}` : 'before round 1'}${a.n ? ` · try ${esc(a.n)}` : ''}</small></td>`
+      + `<td>${esc(a.provider ?? 'unknown')}</td><td>${esc(a.asked ?? 'unknown')}${options ? `<small>${esc(options)}</small>` : ''}</td>`
+      + `<td>${known ? `${a.ran ? esc(a.ran) : ''}${mark(MODEL_CHECK[a.check])}` : '<small>not recorded</small>'}</td>`
+      + `<td>${known ? mark(ATTEMPT_STATE[a.state] || [a.state, '']) : '<small>not recorded</small>'}${a.why ? `<small>${esc(a.why)}</small>` : ''}</td>`
+      + `<td>${known ? '<small>not reported</small>' : '<small>in the job\'s total</small>'}</td></tr>`
+  })
+  const cover = job.usage_coverage
+    ? `<p class="note">T3 Code doesn’t report what its agents used, so ${esc(job.usage_coverage.unmeasured_attempts)} of these are in no figure on this board. `
+      + `The job’s cost is ${job.usage_coverage.status === 'partial' ? 'only what Claude Code’s own agents used' : 'unknown, not zero'}.</p>` : ''
+  return `<h1>Attempts</h1>${cover}<div class="scroll"><table class="attempts"><thead><tr><th>Agent</th><th>Provider</th><th>Model asked for</th>`
+    + `<th>Model that ran</th><th>Outcome</th><th>Usage</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
 }
 
 // The example jobs keep their issue and PR numbers but have no URLs.
@@ -526,7 +608,7 @@ function card(job, rounds, compact) {
     repoTag(job),
     risk ? `<span class="risk-${esc(risk)}">${esc(risk)}</span>` : '',
     reopen,
-    `<span>${spend(job.cost_usd, job.tokens)}</span>`,
+    `<span${job.usage_coverage ? ' title="T3 Code doesn\'t report what its agents used"' : ''}>${spendOf(job)}</span>`,
     `<span>${elapsed(job)}</span>`,
   ].join('')
   return `
@@ -541,6 +623,7 @@ function card(job, rounds, compact) {
       <div class="links">${links(job)}</div>
       ${compact ? '' : `${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>`}
+      ${!compact && attemptNote(job) ? `<div class="hint you">${esc(attemptNote(job))}</div>` : ''}
       ${job.stage === 'needs-decision' ? '<div class="hint">approve the spec or send it back<br>/factory &lt;anything&gt;</div>'
         : job.stage === 'parked' ? `<div class="hint">${esc(job.parked?.reason)}; resumes from ${esc(job.parked?.stage)}<br>`
           + 'once the ticket is open and labeled again: /factory run<br>or reject it: /factory &lt;anything&gt;</div>'
@@ -574,7 +657,7 @@ async function render() {
   const html = COLUMNS.map((c) => `
     <section class="col ${c.cls || ''}">
       <div class="col-head">
-        <h2>${c.label}</h2><span class="who">${c.who}</span>
+        <h2>${c.label}</h2><span class="who">${esc(whoOf(c))}</span>
         <span class="count">${cards.get(c).length || ''}</span>
       </div>
       ${cards.get(c).reverse().join('') || (c.stages.includes('merged') && hidden ? '' : '<div class="empty">—</div>')}
@@ -591,7 +674,7 @@ async function render() {
   // Tokens add up only the jobs that have a count; jobs from before tokens were recorded show cost alone.
   const counts = jobs.map((j) => j.tokens).filter((t) => Number.isFinite(t))
   const tokens = counts.length ? counts.reduce((sum, t) => sum + t, 0) : null
-  $('totals').textContent = `${running} running · ${spend(cost, tokens)} API-equivalent`
+  $('totals').textContent = `${running} running · ${spend(cost, tokens, coverage(jobs))} API-equivalent`
 }
 
 async function poll() {
@@ -643,6 +726,7 @@ async function listFiles(dir) {
   const hrefs = [...doc.querySelectorAll('a')].map((a) => decodeURIComponent(a.getAttribute('href')))
   const out = []
   for (const h of hrefs) {
+    if (h === 'attempts/' || h === 'transcripts/') continue // prompts and raw output: what counted is in the job's own files
     if (h.endsWith('/')) out.push(...(await listFiles(dir + h)).map((f) => h + f))
     else if (h.endsWith('.md') || DATA.test(h)) out.push(h)
   }
@@ -679,21 +763,25 @@ function tone(first) {
 }
 
 const firstLines = new Map()
+const ATTEMPTS = '#attempts' // the drawer's list has it beside the files; it is drawn from job.json
 
 async function refreshDrawer() {
   const job = jobs.find((j) => j.id === openJobId)
   if (!job) return
   $('d-num').innerHTML = (job.repo ? `${repoTag(job)} · ` : '')
-    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · ${spend(job.cost_usd, job.tokens)} · ${elapsed(job)}`)
+    + esc(`${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · ${spendOf(job)} · ${elapsed(job)}`)
   $('d-title').textContent = job.title
   $('d-links').innerHTML = links(job)
 
   const base = `jobs/${job.id}/`
   const files = sortFiles((await listFiles(base)).filter((f) => f.endsWith('.md') || isDeliverable(f)))
-  if (!openPath || !files.includes(openPath)) openPath = files[0] || null
+  const tries = attemptRows(job).length
+  if (openPath === ATTEMPTS ? !tries : !files.includes(openPath)) openPath = files[0] || null
 
   let text = null
-  if (openPath) {
+  if (openPath === ATTEMPTS) {
+    text = attemptsView(job)
+  } else if (openPath) {
     text = await fetchText(base + openPath)
     firstLines.set(base + openPath, text.split('\n')[0].trim())
   }
@@ -702,7 +790,9 @@ async function refreshDrawer() {
   }))
 
   let group = null
-  $('d-files').innerHTML = files.map((f) => {
+  const attemptsButton = tries ? `<div class="group">Agents</div><button class="file ${openPath === ATTEMPTS ? 'on' : ''}" data-file="${ATTEMPTS}">
+      <span class="v"></span>attempts (${tries})</button>` : ''
+  $('d-files').innerHTML = attemptsButton + files.map((f) => {
     const g = isDeliverable(f) ? 'Deliverables' : f.includes('/') ? f.split('/')[0].replace('round-', 'Round ') : 'Job'
     const head = g !== group ? `<div class="group">${esc(g)}</div>` : ''
     group = g
@@ -713,11 +803,12 @@ async function refreshDrawer() {
     const t = tone(firstLines.get(base + f) || '')
     return `${head}<button class="file ${f === openPath ? 'on' : ''}" data-file="${esc(f)}">
       <span class="v ${t || ''}"></span>${name}</button>`
-  }).join('') || '<div class="empty">No files yet.</div>'
+  }).join('') + (files.length ? '' : '<div class="empty">No files yet.</div>')
 
   if (text !== openText) {
     openText = text
     $('d-doc').innerHTML = text === null ? '<p class="note">Intake hasn’t written anything yet.</p>'
+      : openPath === ATTEMPTS ? text
       : isDeliverable(openPath) ? `<pre><code>${esc(text)}</code></pre>` : markdown(text)
   }
 }
