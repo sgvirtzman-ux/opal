@@ -130,6 +130,8 @@ r = update(j, c, dict(c.result("completed", "claude-opus-5-6"), taskId=c.task.re
 check("the first turn's result isn't taken for the second's", r.returncode == 1 and state(j, c) == "launched", said(r))
 r = update(j, c, c.read("completed", "claude-opus-5-6", ordinal=1))
 check("read from the thread neither", r.returncode == 1 and "check of" in r.stderr, said(r))
+r = update(j, c, dict(c.result("running"), taskId=f"{c.id}.go", childThreadId=None))
+check("the short id of its second turn is taken", r.returncode == 0 and state(j, c) == "launched", said(r))
 r = finish(j, c, s, intake_md(risk="high", surfaces="security, db"))
 check("an ACCEPT is taken", state(j, c) == "completed" and f.state(j)["intake"]["decision"] == "ACCEPT", said(r))
 check("then routed by its risk and surfaces, and moved to spec", next_(j) == [f"RUN factory/bin/route {j}", f"RUN factory/bin/job advance {j} spec"]

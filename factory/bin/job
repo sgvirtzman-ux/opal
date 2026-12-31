@@ -4226,7 +4226,7 @@ def settle(job, a, reply):
     if gone and access is not None:
         return "blocked", f"{a['agent']} is missing: {'; '.join(gone)}"
     if line is None and reply.startswith("BLOCKED:"):
-        return "blocked", " ".join(reply.split())[:400]
+        return "blocked", " ".join(reply.split())[:1500]
     if line is None:
         return "failed", f"it wrote no {out.name}"
     if what["browser"] and not what["commits"] and not (isinstance(access, dict) and str(access.get("looked_at") or "").strip()):
@@ -4262,7 +4262,7 @@ def cmd_t3_update(job, a, data):
         return
     require(not a.get("released") or report["turn"] is None or report["turn"] > 1,
             f"that result is of the check of {a['id']}'s limits, not of its work")
-    if report["task"] == a["id"]:  # the end of T3's long ids, for short
+    if report["task"] in (a["id"], f"{a['id']}.go"):  # the end of T3's long ids, for short
         report["task"] = a["task"]
     if report["thread"] is None and report["task"] and report["task"] == a["task"]:
         report["thread"] = a["thread"]
