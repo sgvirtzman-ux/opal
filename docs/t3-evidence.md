@@ -27,8 +27,8 @@ selected, and what isn't here is untested.
 
 | Coordinator | Worker | Roles accepted | Didn't work |
 | --- | --- | --- | --- |
-| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 3, spec 3, builder 7, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
-| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 13, silent-failures 3, security 2, db 2, UX 1, UI 1, builder 1, approver 7 | UX (2), before Codex's rules allowed `agent-browser`: it can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
+| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 6, spec 5, builder 9, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
+| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 15, silent-failures 3, security 2, db 2, UX 1, UI 1, builder 1, approver 9 | UX (2), before Codex's rules allowed `agent-browser`: it can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
 | Codex GPT-6.1 Terra | Claude Opus 5.6 | spec 1 | intake: that project had no hook |
 | Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 2, approver 1 | `job merge` by the coordinator: no network |
 
@@ -297,6 +297,21 @@ started`. The job has no attempt, no child was started, and the coordinator rele
 lease without trying another model. Only the spec writer's dispatch was run: the other two
 roles were refused by the check. The config was put back afterwards.
 
+## A run through the queue, live
+
+A Claude Sonnet 5.6 thread in the fresh install was asked to run the factory, with no issue
+named. Three tickets were in the queue, and `concurrency` was 2. It took 7 minutes and no help.
+
+| Ticket | What happened |
+| --- | --- |
+| #53, a function | started at once. Merged, PR #56 |
+| #54, "Round the other way, as we discussed" | started at once. `NEEDS-INFO`, which gave up its slot |
+| #55, a function in a new file | on `hold` at first. It took #54's slot while #53 was being built. Merged, PR #57 |
+
+Children of two jobs worked at the same time, up to the approver of one beside the reviewer of the
+other. At the end no attempt was open and the lease was free. A Codex coordinator wasn't tried:
+the queue needs GitHub, which it can't reach in `auto`.
+
 ## The end-to-end suites
 
 `python3 tests/run_all.py 0ef6575`, as documented, in WSL at `80310c4`, against `main`:
@@ -330,4 +345,5 @@ operator. Without the rule, the reviews were `blocked`: see above.
 - A child that waits for an approval in a live review round.
 - Intake on a provider other than Claude. It needs one that runs the guard's hook.
 - A takeover while the first coordinator's child is still working. Here it had finished.
-- A Codex coordinator for a whole pipeline: it has no network in `auto`.
+- A Codex coordinator for a whole pipeline or the queue: it has no network in `auto`.
+- A run that reaches `t3_max_tasks`, or whose intake is `blocked` with more tickets waiting.
