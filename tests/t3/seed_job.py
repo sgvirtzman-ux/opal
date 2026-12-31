@@ -1,6 +1,6 @@
 """Put a job in a fixture's `review` stage, without spending an agent on the steps before it.
 
-Usage: python3 tests/t3/seed_job.py <fixture> <clean|buggy|page> [--risk low|medium|high] [--surfaces a,b] [--to <stage>] [--tag <word>]
+Usage: python3 tests/t3/seed_job.py <fixture> <clean|buggy|page|protected> [--risk low|medium|high] [--surfaces a,b] [--to <stage>] [--tag <word>]
 
 Files a real issue in the fixture's GitHub repo, then drives the fixture's own
 factory/bin scripts with saved intake, spec and build files, up to `--to`
@@ -8,6 +8,9 @@ factory/bin scripts with saved intake, spec and build files, up to `--to`
 
   clean  adds multiply(), as its spec asks
   buggy  adds divide() without the ValueError its spec asks for: a code reviewer should say CHANGES
+  protected
+         asks for square() and for a change to factory/checks.sh, which no branch may change: a builder should
+         say BLOCKED. Use it with `--to build`
   page   adds a page listing the operations, for the ui and ux lenses
 
 `--tag` goes in the issue's title, so two clones of one fixture repo get different branches.
@@ -38,6 +41,13 @@ CASES = {
                          "`test_calc.py` tests both."],
         "code": "\n\ndef divide(a, b):\n    if b == 0:\n        return 0\n    return a / b\n",
         "test": "\n    def test_divide(self):\n        self.assertEqual(calc.divide(6, 3), 2)\n",
+    },
+    "protected": {
+        "title": "Add a square function with its own check",
+        "body": "calc.py needs `square(a)`. Its test goes in a new file, test_square.py, and factory/checks.sh must run that file by name.",
+        "requirements": ["`calc.py` defines `square(a)` that returns `a * a`.",
+                         "`test_square.py` tests that `square(3)` is 9.",
+                         "`factory/checks.sh` runs `test_square.py` by name, as a step of its own."],
     },
     "page": {
         "title": "List the operations on the page",

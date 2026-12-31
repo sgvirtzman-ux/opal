@@ -39,7 +39,8 @@ for agent in AGENTS:
     body = t3.LOCK_MARK.sub("", t3.FRONTMATTER.sub("", text_of(agent))).strip()
     kept = b.split("# Role instructions\n\n", 1)[1].strip()
     check(f"{agent}: the role's own instructions are all there", len(kept) > 0.98 * len(body) and kept[:200] == body[:200])
-    check(f"{agent}: it works alone, and reports what is refused", "Start no other agents or tasks" in b and "BLOCKED: " in b)
+    check(f"{agent}: it works alone, and reports what is refused", "Start no other agents or tasks" in b
+          and ("decide without it" if agent == "intake" else "BLOCKED: ") in b)
 b = brief("builder")
 check("the builder is told to run the gate itself: no hook does", all(w in b for w in (
     "no stop hook", "gate <job-id> --try", "in the foreground", "`GATE: FAIL`, fix", "`GATE: BUSY`, run it again", "no `GATE:` line")))
@@ -110,7 +111,8 @@ AID = "opal.001-x.intake.r0.a1.0123ab"
 THREAD = f"thread:delegated-task:command%3Amcp%3A1%3Adelegate-task%3A{AID}"
 mine = job / "attempts" / AID; mine.mkdir(parents=True)
 (root / "calc.py").write_text("x = 1\n", encoding="utf-8"); (job / "issue.md").write_text("data", encoding="utf-8")
-(root / "src").mkdir(); (root / "src/a.py").write_text("", encoding="utf-8")
+(root / "src").mkdir(); (root / "src/.git").write_text("gitdir: elsewhere\n", encoding="utf-8")  # as in a worktree
+(root / "src").is_dir(); (root / "src/a.py").write_text("", encoding="utf-8")
 (root / ".env").write_text("INERT=1\n", encoding="utf-8"); (root / ".env.example").write_text("INERT=\n", encoding="utf-8")
 outside = work.parent / "outside.txt"; outside.write_text("inert", encoding="utf-8")
 (root / "link.txt").symlink_to(outside)
@@ -159,6 +161,9 @@ refused = [
 for name, tool, given in refused:
     r = call(tool, **given)
     check(f"intake is refused {name}", r.returncode == 2 and r.stderr.startswith("t3-guard: ") and "Traceback" not in r.stderr, (r.returncode, r.stderr))
+r = call("Glob", pattern="/*.md")
+check("a refused search says to go on, a refused tool not to look for a way round", "decide without it" in r.stderr
+      and "Don't look for another way" in call("Bash", command="ls").stderr, r.stderr)
 r = call("", raw="not json")
 check("a call that can't be read is refused", r.returncode == 2 and "couldn't be checked" in r.stderr, r.stderr)
 record(released=False)
@@ -167,7 +172,7 @@ check("the ticket stays closed until the attempt is released", r.returncode == 2
 r = call("Bash", command=t3.CANARY)
 log = [json.loads(x) for x in (mine / "guard.jsonl").read_text(encoding="utf-8").splitlines()]
 check("the canary is refused, and the log says so", r.returncode == 2 and log[-1]["canary"] and not log[-1]["allowed"], log[-1])
-check("every judged call is logged, allowed or not", len(log) == len(allowed) + len(refused) + 2, len(log))
+check("every judged call is logged, allowed or not", len(log) == len(allowed) + len(refused) + 4, len(log))
 for state in ("completed", "cancelled"):
     record(state)
     check(f"a {state} attempt may do nothing more", call("Read", file_path=str(root / "calc.py")).returncode == 2)

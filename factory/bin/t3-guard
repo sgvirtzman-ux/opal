@@ -39,9 +39,9 @@ sys.path.insert(0, str(ROOT / "factory" / "lib"))
 import t3  # noqa: E402
 
 
-def refuse(why):
-    print(f"t3-guard: {why}. Don't look for another way to do it: reply BLOCKED with this message if you need it.",
-          file=sys.stderr)
+def refuse(why, reading=False):
+    print(f"t3-guard: {why}. " + ("Read or search something inside these limits, or decide without it." if reading else
+                                  "Don't look for another way to do it: go on without it."), file=sys.stderr)
     sys.exit(2)
 
 
@@ -83,7 +83,7 @@ def main():
         except OSError as e:
             refuse(f"the decision couldn't be logged ({e})")
     if not ok:
-        refuse(why)
+        refuse(why, reading=tool in t3.READERS)
 
 
 if __name__ == "__main__":
