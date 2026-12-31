@@ -296,6 +296,12 @@ started`. The job has no attempt, no child was started, and the coordinator rele
 lease without trying another model. Only the spec writer's dispatch was run: the other two
 roles were refused by the check. The config was put back afterwards.
 
+## The end-to-end suites
+
+`python3 tests/run_all.py 0ef6575`, as documented, in WSL at `80310c4`, against `main`:
+all 37 suites passed, 2268 checks, in 13 minutes. Only this file changed after that commit.
+No existing suite and no regression baseline was changed; the T3 suites are new.
+
 ## Not tested yet
 
 - A push that the operator is asked about, and one they deny. Scripted only.
