@@ -127,6 +127,11 @@ is parked before its next step: it keeps its branch, PR and files but frees its
 slot. Reopen or relabel the ticket and `/factory run` picks the job up where it
 stopped.
 
+To run each step on the provider and model you choose, Claude or not, start the
+run from a [T3 Code](docs/t3-code.md) thread instead: ask for the `factory-t3`
+skill. It needs targets in `factory/config.json`, which **Running agents through
+T3 Code** in [`INSTALL.md`](INSTALL.md) sets up.
+
 `/factory run` ends when the queue is empty. With `--watch`, or
 `idle_watch_enabled: true` in `factory/config.json`, it prints that batch's
 summary and keeps watching instead: a ticket you label later starts by itself.
@@ -184,6 +189,8 @@ factory/
   floor/                      its scripts: data, world state, the alarm, sound, settings, the art and the cast, the demo
   assets/                     Opal's mark and wordmark (SVG), favicon and bundled Inter font
 tools/safe-sqlcmd/            read-only SQL Server query helper that never prints credentials
+docs/t3-code.md               running the agents through T3 Code: roles, limits, what was tested
+docs/t3-evidence.md           what live T3 Code runs showed
 docs/assets/                  Opal logo lockups for this README (light and dark themes); floor/ has Opal Works screenshots
 examples/jobs/                finished jobs from a real run
 tests/                        end-to-end suites against fake Jira, Linear, gh and git hosts (python3 tests/run_all.py)

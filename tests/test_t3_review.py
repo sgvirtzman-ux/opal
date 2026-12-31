@@ -10,7 +10,6 @@ from t3_support import CATALOG, COORD, OTHER, T3Factory, attempt, catalog, gated
 
 check = Checks()
 f = T3Factory("t3-review", range(1, 40))
-f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.2"
 said = lambda r: (r.returncode, r.stdout, r.stderr)
 
 

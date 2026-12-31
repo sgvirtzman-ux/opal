@@ -893,7 +893,7 @@ Then tell the user, in a few lines:
   usual; the next `/factory run` sees the merge and finishes the job. PR review
   comments go back to the factory with `/factory <anything>`. For a squash
   merge, tell the factory it's merged.
-- Intake runs on Fable, once per issue. Depending on their plan, Fable can
+- Unless `agent_models` or a T3 target says otherwise, intake runs on Fable, once per issue. Depending on their plan, Fable can
   bill to usage credits rather than the plan's included usage.
 - To start carefully, set `concurrency` to 1 in `factory/config.json` and read
   every PR until they trust it.
@@ -995,6 +995,129 @@ picks the repo per issue, and a `factory:<repo>` label fixes it; and that a
 job builds in one repo, so an issue that spans repos is cut down to its main
 repo, and the factory files a ticket for each other repo, each its own job.
 
+## Running agents through T3 Code
+
+Optional, and only when the user asks for it. In T3 Code,
+a coordinator thread can give each of the factory's steps to a child task on
+the provider and model you choose per role. Without this section the factory
+runs on Claude Code's own agents, as always. `docs/t3-code.md` in the
+reference has the role table, and `docs/t3-evidence.md` says which
+combinations have been tried.
+
+It covers runs that someone starts in a thread and that run on this machine.
+Watching the queue (`--watch`), scheduled runs, and jobs spread over several
+machines stay with Claude Code's own agents.
+
+**1. Check.** Ask the user to:
+
+- open the project's root folder as a project in T3 Code, and start the
+  coordinator's thread in that folder itself, not in a new worktree. Children
+  work in the coordinator's folder, `factory/jobs/` lives there, and some
+  providers can't write outside it
+- sign in to every provider they want, in T3 Code's own settings. No key or
+  sign-in ever goes in `config.json`
+
+The coordinator can be on any provider that has T3's tools. One on Codex in
+runtime mode `auto` has no network, so it stops at each step that needs GitHub,
+such as opening a PR or merging. Claude has it.
+
+**2. Choose the targets.** In a T3 thread in the project, call
+`orchestrator_capabilities` to see the providers, models and options, and ask
+the user what each role should run on. Then add to `factory/config.json`:
+
+```json
+"t3_targets": {
+  "opus": { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": { "effort": "medium" } },
+  "sol": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "medium" } },
+  "sol-high": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "high" } }
+},
+"t3_default_reviewer": "sol",
+"agent_models": {
+  "intake": { "t3": "opus" },
+  "spec-writer": { "t3": "opus" },
+  "builder": { "t3": "opus" },
+  "approver": { "t3": "sol-high" }
+}
+```
+
+- `t3_targets`: names of your choice. `options` are the ones the catalog lists
+  for that model, by its names and values. An option left out runs at the
+  catalog's default, whatever the coordinator runs at.
+- `t3`, in an entry of `agent_models`, `review_routing` or
+  `surface_reviewers`, is the target for that entry. It sits beside `model` and
+  `effort`, which still set what a native run uses:
+  `"high": { "code": { "model": "opus", "t3": "sol-high" } }`. The same reviewer
+  can have another target at another risk or for a surface.
+- `t3_default_reviewer`: the target of every reviewer whose entry names none.
+- `execution` (optional, default `"native"`): `"t3"` makes a plain
+  `/factory run` stop and point at T3 Code, so no run falls back to the native
+  agents unnoticed. `job lease take --native` still starts a native one.
+- `t3_role_needs` (optional): what a role needs in this project beyond its own
+  tools, such as `{ "reviewer-code": { "skills": ["our-style"], "mcp": ["docs"] } }`.
+  The child checks for each before it starts, and is `blocked` with its name
+  when one is missing. Intake can't be given any.
+- `t3_max_tasks` (optional, default 6): how many children run at once.
+- `t3_wait_hours` (optional, default 4): how long the lease outlives the
+  coordinator's last command while children work.
+
+Two things to know when choosing:
+
+- Give `ux` and `ui` a Claude target when the checks use `agent-browser`.
+  Codex's sandbox can't write where that tool keeps its session locks.
+- Intake needs a provider that runs the guard below. Claude does. Skills are
+  read from `.claude/skills` by Claude and from `.agents/skills` by Codex, so a
+  skill both need goes in both.
+
+**3. The intake guard.** Intake reads tickets anyone may have written, and T3
+can't take tools away from a child. The guard does. It is a hook that somebody
+adds by hand to `.claude/settings.json` in the project's root: show the user the
+setting in the reference's `docs/t3-code.md` and ask them to add it. Never add it yourself. It
+runs before every tool call in the project, and only ever refuses a T3 intake.
+Without it, intake is `blocked` and never sees a ticket; every other role works.
+
+**4. Verify.** In a T3 thread in the project's root:
+
+```
+Use the factory-t3 skill to check this project's T3 setup.
+```
+
+It must print `T3 CHECK: PASS` with one line per role. Use a new thread: one that
+was open before the install may not list the skill. If a new one doesn't find it
+either, `.claude/skills/factory-t3/SKILL.md` (Claude) or
+`.agents/skills/factory-t3/SKILL.md` (Codex) is missing, or the thread isn't in
+the project's root.
+
+**5. Say so in `AGENTS.md`.** Add to its **Software factory** section: "Agents
+run through T3 Code: start a thread in this folder and ask for the `factory-t3`
+skill. `/factory run` uses Claude Code's own agents." With `execution` set to
+`"t3"`, end it with "and stops unless a native run is asked for."
+
+**Using it.** Ask for the skill in a thread, and name the issues or jobs. It
+doesn't drain the queue by itself:
+
+- `Use the factory-t3 skill to run issue 12.`
+- `Use the factory-t3 skill to run a T3 review of job 004-dark-mode.`
+- `Stop the factory-t3 run.` It cancels every child, waits until T3 says they
+  stopped, and releases the lease.
+- `Go on with the factory-t3 run.` In the same thread or a new one, it settles
+  what is there before it starts anything.
+
+**When something is wrong:**
+
+| It says | What it means |
+| --- | --- |
+| `a T3 run needs a T3 Code thread` | This session isn't one. Start it in T3 Code, or use `--native` |
+| `this run hasn't read T3's catalog` | The coordinator has to call `orchestrator_capabilities`. If it doesn't have the tool, T3's MCP server isn't connected to the session |
+| `T3 CHECK: FAIL` | A role has no target, or its provider, model or option isn't there. Each line says which |
+| `STOP ... was blocked` | A child lacked something and changed nothing. Put that right, then start it again |
+| `HELD ...` | A child ran on another model, or changed something its role may not. Look at it, then `job t3 discard` |
+| `WAIT ...: waiting-approval` | Answer it in the child's thread in T3 Code |
+| `may have started` | The coordinator died between two steps. The message says how to find out |
+| `session t3:... holds the factory's lease` | Another thread runs the factory. Its lease goes stale 20 minutes after its last command, or `t3_wait_hours` after it while its children work |
+
+A T3 job's cost shows as `unknown`, or `(partial)` when Claude Code's own agents
+worked on it too: T3 doesn't report what its agents used.
+
 ## Updating an install
 
 The factory is already installed and the user wants the reference's latest
@@ -1020,7 +1143,8 @@ there, the update can go ahead.
 current version. Resolve the reference's commit once first, as in step 1
 (from the URL the user pasted, or from `factory/reference.json`'s `url` and
 `branch` when the update started at `/factory run`'s check), and read every
-file at that commit. Replace `.claude/skills/factory/SKILL.md`, everything in
+file at that commit. Replace `.claude/skills/factory/SKILL.md`,
+`.claude/skills/factory-t3/SKILL.md` and `.agents/skills/factory-t3/SKILL.md`, everything in
 `factory/bin/` and `factory/lib/`, `factory/dashboard.html`,
 `factory/floor.html`, `factory/floor/` and `factory/assets/`. Add any file in
 step 1's list that's missing here (such as `factory/bin/update-check` in an
@@ -1066,6 +1190,10 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
 - **`.gitignore`** and **labels**: add any line or label step 2 lists that
   isn't there yet (on GitHub, `gh label create` for each missing label; on
   Linear, ask the user to create each label `check-tracker` names as missing).
+- **T3 Code.** An install from before T3 support gets its files, and nothing
+  else changes: add no `t3_targets` or `execution` to its `config.json`, and
+  mention **Running agents through T3 Code** only if the user asks about other
+  providers. Keep the `t3` parts of an install that has them.
 - **Trackers added since the install.** Linear arrived as a third tracker
   (`"type": "linear"`). It's opt-in: an install on GitHub Issues or Jira keeps
   its `tracker` as it is, and nothing about Linear is added to its

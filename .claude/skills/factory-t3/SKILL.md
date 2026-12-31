@@ -56,6 +56,13 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
   just the attempt id that T3's long id ends with
 - from `t3_thread_read`: `thread` and `recentRuns`
 
+## Checking the setup
+
+When the user asks whether the project is set up for T3: do **Start**, run
+`job t3 check`, show the user what it prints, and run `job lease release`. It
+says whether every role can run. It can't say whether intake's guard is on:
+only an intake shows that. Start no job.
+
 ## Moving a job
 
 Run `job t3 next <job>`. It prints what to do now, one line each. Do every
@@ -107,8 +114,8 @@ child.
 
 **Wait.** When everything left is `WAIT`, end your turn with one line saying
 who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
-wait on a child. `bind` started a small process that keeps your lease while
-your turn is over, and it ends by itself.
+wait on a child, and start nothing to keep the lease: it stays yours for some
+hours while your children work.
 
 **A child ended.** Its message to you is not its result, and `completed` only
 means it stopped. Call `task_status` with its task id and pass the result to
@@ -165,7 +172,8 @@ When the user says stop, or you can't go on:
 
 1. For each open attempt: `job t3 cancel <job> <attempt>`, then `task_cancel`
    with its task id, then `task_status`, and pass that to `job t3 update`. It
-   counts as stopped only when the script prints `cancelled`.
+   counts as stopped only when the script prints `cancelled`. A child that had
+   finished first is `cancelled` too, and its result isn't used: say so.
 2. `job lease release`, always last. Tell the user what was cancelled and what
    stage each job is in.
 

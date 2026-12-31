@@ -156,7 +156,6 @@ Usage:
   job t3 cleanup <job> <attempt> close the browser session and stop the dev server an ended attempt left on its port
   job t3 retarget <job> <agent>  give an agent the target config.json names now. Without it a job keeps the one it had
   job t3 status [<job>]          the job's attempts, or every job's open ones, and what to do about each
-  job t3 beat <token>            keep the lease fresh while attempts are open; `bind` starts it by itself
   job t3 roles                   what each role may write and needs, and how each limit on it holds
   job comment <job>              post your words (stdin) on the job's issue as the operator
   job new-issue <title>          file a `factory` issue with the body on stdin; prints its id
@@ -454,6 +453,7 @@ def save(job):
 LEASE = JOBS / "lease.json"
 LEASE_FIELDS = ("holder", "host", "started", "heartbeat", "watch", "watcher", "ignore")
 LEASE_STALE_SECONDS = 20 * 60
+T3_WAIT_HOURS = 4  # how long a T3 run's lease lasts after its last heartbeat while its children work
 LEASE_BEAT_SECONDS = 60  # how often `job watch` refreshes it, at the least
 # The commands that start or move work: only the lease's holder runs them while its lease is fresh.
 LEASE_GUARDED = {"create", "advance", "merge", "feedback", "approve-spec"}
@@ -513,8 +513,24 @@ def heartbeat_age(lease):
     return (datetime.now(timezone.utc) - beat).total_seconds()
 
 
+def t3_wait_seconds(lease):
+    """How long a T3 run's lease outlives its last heartbeat: t3_wait_hours while it has attempts open, else nothing.
+
+    Its coordinator ends its turn while its children work, and T3 then closes its session, with every process the
+    session started. So nothing is left to refresh the heartbeat, and the open attempts stand for it."""
+    if lease.get("execution") != "t3":
+        return 0
+    hours = CONFIG.get("t3_wait_hours", T3_WAIT_HOURS)
+    require(isinstance(hours, (int, float)) and not isinstance(hours, bool) and 0 < hours <= 72,
+            f"config.json t3_wait_hours must be a number from 0 to 72, not {json.dumps(hours)}")
+    waits = any(a["state"] in t3.OPEN_STATES and a["coordinator"] == lease["holder"]
+                for j in peek_jobs() for a in j.get("attempts", []))
+    return hours * 3600 if waits else 0
+
+
 def stale(lease):
-    return heartbeat_age(lease) > LEASE_STALE_SECONDS
+    age = heartbeat_age(lease)
+    return age > LEASE_STALE_SECONDS and age > t3_wait_seconds(lease)
 
 
 def read_lease():
@@ -549,7 +565,8 @@ def lease_holder(lease):
     age = int(heartbeat_age(lease))
     ago = f"{age // 60} minutes" if age >= 120 else f"{age} seconds"
     return (f"session {lease['holder']} on {lease['host']} holds the factory's lease (started {lease['started']}, last "
-            f"heartbeat {ago} ago; a lease goes stale {LEASE_STALE_SECONDS // 60} minutes after its last heartbeat)")
+            f"heartbeat {ago} ago; a lease goes stale {LEASE_STALE_SECONDS // 60} minutes after its last heartbeat"
+            + (f", or {t3_wait_seconds(lease) / 3600:g} hours after it while T3 attempts are open, as now" if t3_wait_seconds(lease) else "") + ")")
 
 
 def refresh_lease(sid, **fields):
@@ -561,8 +578,6 @@ def refresh_lease(sid, **fields):
         lease = read_lease()
         if lease and lease["holder"] == sid:
             lease.update(fields, heartbeat=now())
-            if "execution" in lease:  # the T3 heartbeat goes on for so long after the coordinator's last command
-                lease["active"] = now()
             write_lease(lease)
         return lease
 
@@ -3729,7 +3744,6 @@ def t3_problems(catalog, targets):
 #   held              it can't be trusted (wrong model, a file it may not touch): a person looks first
 #   stale             it ended after its round or stage had passed
 
-T3_WAIT_HOURS = 4  # how long the heartbeat outlives the coordinator's last command
 T3_PURPOSE = ("The operator of this repository's software factory (Opal) started this run in T3 Code and set it up to "
               "give its steps to child tasks.")
 
@@ -4255,7 +4269,6 @@ def cmd_t3_bind(job, a, data):
         set_attempt(job, a, "launched")
         save(job)
         print(f"{a['id']}: {a['state']}")
-        ensure_beat()
         return
     require(a["state"] == "intent", f"{a['id']} is {a['state']}, and tied to another task")
     taken = [b["id"] for b in job["attempts"] if b is not a and report["thread"] == b["thread"] and report["task"] == b["task"]]
@@ -4269,8 +4282,6 @@ def cmd_t3_bind(job, a, data):
         set_attempt(job, a, "launched")
     save(job)
     print(f"{a['id']}: {a['state']}")
-    if a["state"] == "launched":
-        ensure_beat()
 
 
 def settle(job, a, reply):
@@ -4454,7 +4465,8 @@ def next_step(job, a, holder):
     if a["state"] not in t3.OPEN_STATES:
         return ""
     read = f"task_status with taskId {a['task']}" if mine and a["task"] else (
-        f"t3_thread_read with threadId {a['thread']} (another coordinator started it, so task_status and task_cancel refuse)")
+        f"t3_thread_read with threadId {a['thread']} " + ("(Opal has no task id for it, because it was bound from its thread)" if mine else
+                                                          "(another coordinator started it, so task_status and task_cancel refuse)"))
     if a["state"] == "cancel-requested":
         stop = f"task_cancel with taskId {a['task']}, then " if mine and a["task"] else (
             "ask the operator to stop that thread in T3 Code, then ")
@@ -4480,76 +4492,6 @@ def cmd_t3_status(jobs, every):
                 print(f"    next: {step}")
     if not shown:
         print("no T3 attempts" + (" are open" if not every else ""))
-
-
-# ---- T3 Code: the heartbeat ----------------------------------------------------
-
-
-def beat_hours():
-    hours = CONFIG.get("t3_wait_hours", T3_WAIT_HOURS)
-    require(isinstance(hours, (int, float)) and not isinstance(hours, bool) and 0 < hours <= 72,
-            f"config.json t3_wait_hours must be a number from 0 to 72, not {json.dumps(hours)}")
-    return hours
-
-
-def beat_seconds():
-    return float(os.environ.get("FACTORY_TEST_BEAT_SECONDS", LEASE_BEAT_SECONDS))  # test only
-
-
-def set_beat(token):
-    """Make token the lease's one heartbeat, if this thread holds the lease."""
-    with lease_lock():
-        lease = read_lease()
-        require(lease and lease["holder"] == t3.thread_identity(os.environ), "this thread doesn't hold the lease")
-        lease.update(beat={"token": token, "t": now()}, heartbeat=now())
-        write_lease(lease)
-
-
-def ensure_beat():
-    """Start the heartbeat unless one is alive. A coordinator ends its turn while its children work, and then no
-    command of its own keeps the lease fresh."""
-    beat = (read_lease() or {}).get("beat")
-    if beat and heartbeat_age({"heartbeat": beat["t"]}) < 3 * beat_seconds() + 5:
-        return
-    token = os.urandom(4).hex()
-    set_beat(token)
-    # On Windows: its own process group (CREATE_NEW_PROCESS_GROUP) and no window (CREATE_NO_WINDOW).
-    flags = {"creationflags": 0x00000200 | 0x08000000} if os.name == "nt" else {"start_new_session": True}
-    try:
-        with open(JOBS / "t3-beat.log", "ab") as log:
-            subprocess.Popen([sys.executable, str(BIN / "job"), "t3", "beat", token], cwd=ROOT, stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, close_fds=True, **flags)
-    except OSError as e:
-        print(f"job: warning: the lease's heartbeat didn't start ({e}): run `factory/bin/job t3 beat {token}` in the "
-              "background", file=sys.stderr)
-
-
-def cmd_t3_beat(token):
-    """Keep the lease fresh while T3 attempts are open. Ends by itself: when none is, when another heartbeat or
-    another thread takes over, when the lease is released, or t3_wait_hours after the coordinator's last command, so
-    a dead coordinator's lease goes stale in the end."""
-    me, most = t3.thread_identity(os.environ), beat_hours() * 3600
-    idle = 0
-    while True:
-        busy = any(a["state"] in t3.OPEN_STATES for j in peek_jobs() for a in j.get("attempts", []))
-        with lease_lock():
-            lease = read_lease()
-            if not lease or lease["holder"] != me or lease.get("beat", {}).get("token") != token:
-                print(f"{now()} BEAT: the lease or its heartbeat is someone else's now", flush=True)
-                return
-            if heartbeat_age({"heartbeat": lease.get("active", lease["started"])}) > most:
-                print(f"{now()} BEAT: nothing from the coordinator for {beat_hours()} hours", flush=True)
-                return
-            idle = 0 if busy else idle + 1
-            if idle < 2:  # a beat between two attempts isn't the end
-                lease.update(heartbeat=now(), beat={"token": token, "t": now()})
-            else:
-                lease.pop("beat")
-            write_lease(lease)
-        if idle >= 2:
-            print(f"{now()} BEAT: no attempt is open", flush=True)
-            return
-        time.sleep(beat_seconds())
 
 
 def cmd_t3_catalog(term=None):
@@ -4636,8 +4578,6 @@ def cmd_t3(args):
         cmd_t3_next(resolve(args[1]))
     elif args[:1] == ["status"] and len(args) <= 2:
         cmd_t3_status([resolve(args[1])] if len(args) == 2 else peek_jobs(), len(args) == 2)
-    elif len(args) == 2 and args[0] == "beat":
-        cmd_t3_beat(args[1])
     elif args == ["roles"]:
         print(t3.matrix())
     else:
@@ -4744,7 +4684,7 @@ def main(argv):
             if (read_lease() or {}).get("execution") == "t3" and session_id() == t3.thread_identity(os.environ) != "":
                 t3_catalog()  # a T3 run whose T3 tools aren't there stops before it changes a job
         # `lease` and `watch` see to the heartbeat themselves; --peek changes nothing.
-        if cmd not in {"lease", "watch"} and [cmd, *args] != ["queue", "--peek"] and [cmd, *args][:2] != ["t3", "beat"]:
+        if cmd not in {"lease", "watch"} and [cmd, *args] != ["queue", "--peek"]:
             heartbeat()
         if cmd == "queue" and args in ([], ["--startable"], ["--peek"], ["--park"]):
             cmd_queue(startable=args == ["--startable"], peek=args == ["--peek"], park_withdrawn=args == ["--park"])

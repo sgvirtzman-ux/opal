@@ -95,7 +95,7 @@ else:
     print("SKIP the board's script: no node on PATH")
 
 # ---- job summary -------------------------------------------------------------------
-f = T3Factory("t3-history", range(1, 6)); f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.3"
+f = T3Factory("t3-history", range(1, 6))
 j, plain = gated(f, "1", "medium"), gated(f, "2"); f.start()
 c, s = launch(f, j, "reviewer-code"), launch(f, j, "reviewer-silent-failures")
 write_output(f, j, c, "review-code.md", "VERDICT: PASS\n"); f.act(COORD, "t3", "update", j, c.id, stdin=c.result("completed", None, "VERDICT: PASS"))

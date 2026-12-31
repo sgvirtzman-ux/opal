@@ -65,6 +65,10 @@ check("the native skill still spawns Claude Code's own agents", "Spawn every age
 check("the native builder keeps its stop hook", "gate --hook" in text_of("builder"))
 doc = (REPO / "docs/t3-code.md").read_text(encoding="utf-8")
 check("docs/t3-code.md has the role table the code uses", t3.matrix() in doc)
+example = json.loads("{" + re.search(r"```json\n(\"t3_targets\".*?)```", (REPO / "INSTALL.md").read_text(encoding="utf-8"), re.S).group(1) + "}")
+import routing
+check("INSTALL.md's example is one the code takes", set(routing.t3_targets(example)) == {"opus", "sol", "sol-high"}
+      and routing.default_reviewer(example) == "sol" and set(routing.agent_models(example)) == set(routing.AGENT_MODELS))
 
 # ---- Needs --------------------------------------------------------------------
 cfg = {"t3_role_needs": {"reviewer-code": {"skills": ["opal-probe"], "mcp": ["opal"]}}}

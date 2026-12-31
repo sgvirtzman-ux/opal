@@ -1,6 +1,6 @@
 """T3 Code attempts in job.json, with scripted T3 results: `job t3 dispatch`, `bind`, `update`, `cancel`, `discard`
 and `status`; launches interrupted at each point, races between coordinators, late, duplicate and cancelled
-completions, what a child may not change, the lease's heartbeat, usage that isn't known, and old Claude Code jobs.
+completions, what a child may not change, how long the lease outlives its coordinator, usage that isn't known, and old Claude Code jobs.
 GitHub issues (fake `gh`), git mode; no T3 and no model."""
 import json, os, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
@@ -11,7 +11,6 @@ from t3_support import CATALOG, CHILD, COORD, OTHER, Child, T3Factory, attempt, 
 
 check = Checks()
 f = T3Factory("t3-attempts", range(1, 60), lambda c: c.update(t3_max_tasks=30))
-f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.2"
 said = lambda r: (r.returncode, r.stdout, r.stderr)
 PASS = "VERDICT: PASS\n\n## Summary\n- fine\n"
 state = lambda jid, c: attempt(f, jid, c)["state"]
@@ -76,6 +75,8 @@ check("not launched after all: the same call again, for the same attempt", again
 r = f.act(COORD, "t3", "bind", j, c.id, stdin=c.read("running"))
 check("launched but never acknowledged: bound from the child's thread", r.returncode == 0 and state(j, c) == "launched"
       and attempt(f, j, c)["thread"] == c.thread, said(r))
+r = f.act(COORD, "t3", "status", j)
+check("it is this coordinator's own, so status doesn't blame another", "no task id" in r.stdout and "another coordinator" not in r.stdout, r.stdout)
 check("binding adds no second spawn", len(f.state(j)["provenance"]) == 1)
 r = f.act(COORD, "t3", "dispatch", j, "reviewer-code")
 check("a role with an attempt at work isn't dispatched again", r.returncode == 1 and "already has an attempt" in r.stderr, said(r))
@@ -261,12 +262,16 @@ for thread, who in [(CHILD, "a child"), (OTHER, "another coordinator")]:
     check(f"{who} can't settle, cancel, dispatch, advance, or take or release the lease",
           all(x.returncode == 1 for x in r) and state(j8, silent) == "launched", [said(x) for x in r])
 before = f.lease.read_text(encoding="utf-8"); f.act(CHILD, "t3", "status"); f.act(CHILD, "sync", j8)
-hb = lambda t: json.loads(t)["active"]
+hb = lambda t: json.loads(t)["heartbeat"]
 check("nor does a child's command count as the coordinator's", hb(before) == hb(f.lease.read_text(encoding="utf-8")))
 
-# the coordinator dies: its heartbeat stops, and two others race for the stale lease
-lease = json.loads(before); lease["beat"] = {"token": "gone", "t": lease["heartbeat"]}
-f.lease.write_text(json.dumps(lease), encoding="utf-8"); time.sleep(0.6); old_lease()
+# the coordinator dies: its lease lasts while its children may still work, and then others race for it
+old_lease(30); r = f.act(OTHER, "lease", "take", "--t3")
+check("half an hour's silence is no sign of death while an attempt is open", r.returncode == 1 and "4 hours after it while T3 attempts are open" in r.stderr
+      and "LEASE: HELD" in f.act(OTHER, "lease").stdout, said(r))
+r = f.act(OTHER, "create", "50")
+check("nor may another thread change a job then", r.returncode == 1 and "holds the factory's lease" in r.stderr, said(r))
+old_lease(4 * 60 + 1); check("after t3_wait_hours it is", "LEASE: STALE" in f.act(OTHER, "lease").stdout)
 race = [subprocess.Popen([str(f.repo / "factory/bin/job"), "lease", "take", "--t3"], env=dict(f.env, T3CODE_THREAD_ID=f"race-{i}"),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(6)]
 codes = [(p.wait(), i) for i, p in enumerate(race)]
@@ -289,7 +294,7 @@ r = f.act(NEW, "t3", "update", j8, silent.id, stdin=silent.read("completed", "gp
 check("the result that was on its way is settled from the thread", state(j8, silent) == "completed"
       and f.state(j8)["reviews"]["silent-failures"] == "PASS", said(r))
 r = f.act(NEW, "t3", "dispatch", jobs[15], "reviewer-code"); orphan = Child(json.loads(r.stdout))
-old_lease(); f.act(COORD, "lease", "take", "--t3"); f.act(COORD, "t3", "catalog", stdin=CATALOG)
+old_lease(4 * 60 + 1); f.act(COORD, "lease", "take", "--t3"); f.act(COORD, "t3", "catalog", stdin=CATALOG)
 fresh = dispatch(f, jobs[15], "reviewer-code", "--not-launched")
 check("an intent another thread left, never launched, is replaced rather than sent under this thread",
       fresh.id != orphan.id and state(jobs[15], orphan) == "cancelled", f.state(jobs[15])["attempts"])
@@ -300,40 +305,32 @@ s = f.state(j9); s.update(stage="merged"); (f.dir(j9) / "job.json").write_text(j
 r = finish(j9, c9)
 check("a result for a round that has passed is stale", state(j9, c9) == "stale" and not (f.dir(j9) / "round-1/review-code.md").exists(), said(r))
 
-# ---- Limits and heartbeat ----------------------------------------------------------------------
+# ---- Limits, and how long the lease lasts ----------------------------------------------------------
 f.set_config(lambda x: x.update(t3_max_tasks=1))
-c10 = next(a for a in f.state(j4)["attempts"] if a["state"] == "launched")
 r = f.act(COORD, "t3", "dispatch", jobs[3], "reviewer-code")
 check("t3_max_tasks limits what runs at once", r.returncode == 1 and "t3_max_tasks is 1" in r.stderr, said(r))
 f.set_config(lambda x: x.update(t3_max_tasks=30))
-beat = lambda: json.loads(f.lease.read_text(encoding="utf-8")).get("beat")
 c11 = launch(f, jobs[3], "reviewer-code")
-check("binding starts the heartbeat", beat() is not None, f.lease.read_text(encoding="utf-8"))
-token = beat()["token"]; old_lease(19)
-check("which keeps the lease fresh with no command from the coordinator",
-      until(lambda: datetime.now(timezone.utc) - datetime.fromisoformat(json.loads(f.lease.read_text(encoding="utf-8"))["heartbeat"].replace("Z", "+00:00")) < timedelta(minutes=1)))
-c12 = launch(f, jobs[3], "reviewer-silent-failures")
-check("one heartbeat, however many attempts", beat()["token"] == token, beat())
-for jid, child, name in [(jobs[3], c11, "review-code.md"), (jobs[3], c12, "review-silent-failures.md")]:
-    finish(jid, child, name)
-left = [(jid, a) for jid in jobs.values() for a in f.state(jid).get("attempts", []) if a["state"] in t3.OPEN_STATES]
-for jid, a in left:
-    f.act(COORD, "t3", "cancel", jid, a["id"], *(["--not-launched"] if a["state"] == "intent" else []))
-    kid = Child({"arguments": {"clientRequestId": a["id"], "target": a["target"]}})
-    f.act(COORD, "t3", "update", jid, a["id"], stdin=kid.result("interrupted"))
-check("it ends by itself once no attempt is open", until(lambda: beat() is None), beat())
-log = f.repo / "factory/jobs/t3-beat.log"
-check("and says why", "no attempt is open" in log.read_text(encoding="utf-8"), log.read_text(encoding="utf-8"))
-f.set_config(lambda x: x.update(t3_wait_hours=0.0001))
-j10 = jobs[14]; f.act(COORD, "advance", j10, "approve")
-stuck = launch(f, jobs[15], "reviewer-code")
-check("a coordinator that never comes back loses its heartbeat, so its lease goes stale",
-      until(lambda: "nothing from the coordinator" in log.read_text(encoding="utf-8")), log.read_text(encoding="utf-8"))
+old_lease(3 * 60); r = finish(jobs[3], c11)
+check("a coordinator woken after three hours goes on as if nothing had happened", r.returncode == 0 and state(jobs[3], c11) == "completed"
+      and "LEASE: HELD" in f.act(COORD, "lease").stdout, said(r))
+f.set_config(lambda x: x.update(t3_wait_hours=0.5)); old_lease(31)
+check("t3_wait_hours sets how long", "LEASE: STALE" in f.act(OTHER, "lease").stdout)
+f.set_config(lambda x: x.update(t3_wait_hours="long")); r = f.act(OTHER, "lease", "take", "--t3")
+check("a bad one is an error", r.returncode == 1 and "t3_wait_hours" in r.stderr, said(r))
 f.set_config(lambda x: x.pop("t3_wait_hours"))
-f.act(COORD, "t3", "cancel", jobs[15], stuck.id); update(jobs[15], stuck, stuck.result("interrupted"))
-launch(f, jobs[15], "reviewer-code")
-f.act(COORD, "lease", "release")
-check("a released lease ends the heartbeat and stays released", until(lambda: "someone else's now" in log.read_text(encoding="utf-8")) and not f.lease.exists())
+for jid in jobs.values():
+    for a in f.state(jid).get("attempts", []):
+        if a["state"] in t3.OPEN_STATES:
+            f.act(COORD, "t3", "cancel", jid, a["id"], *(["--not-launched"] if a["state"] == "intent" else []))
+            kid = Child({"arguments": {"clientRequestId": a["id"], "target": a["target"]}})
+            f.act(COORD, "t3", "update", jid, a["id"], stdin=kid.result("interrupted"))
+old_lease(21)
+check("with no attempt open, 20 minutes are enough, as for any session", "LEASE: STALE" in f.act(OTHER, "lease").stdout
+      and f.act(OTHER, "lease", "take", "--t3").returncode == 0)
+launch_left = subprocess.run(["pgrep", "-f", str(f.repo / "factory/bin/job")], capture_output=True, text=True).stdout
+check("no process is left behind", launch_left == "", launch_left)
+f.act(OTHER, "lease", "release")
 
 # ---- Usage, and jobs from before ------------------------------------------------------------------
 f.job("sync", j)
