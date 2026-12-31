@@ -1,0 +1,79 @@
+#!/bin/sh
+''':'
+# Start with the first Python 3.10+ on PATH: python3, or python or py on Windows.
+for p in python3 python py; do
+  "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && exec "$p" "$0" "$@"
+done
+echo "factory: needs Python 3.10 or later on PATH, as python3, python or py" >&2
+exit 2
+'''
+__doc__ = """The hook that limits an intake that runs as a T3 Code child task.
+
+Usage: t3-guard   (a PreToolUse hook: the tool call as JSON on stdin)
+
+Every session in the project runs it, and it lets every one through but a T3
+child whose thread is an Opal intake attempt. That one may read files in this
+checkout and write its own output file, once `job t3 release` has seen this
+hook refuse its shell. Every other call is refused with exit 2, tools this
+script has never heard of included, and so is one it can't judge. Each decision
+goes in the attempt's guard.jsonl: `job t3` goes by that, not by what the
+child says.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if _stream is not None:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "factory" / "lib"))
+import t3  # noqa: E402
+
+
+def refuse(why):
+    print(f"t3-guard: {why}. Don't look for another way to do it: reply BLOCKED with this message if you need it.",
+          file=sys.stderr)
+    sys.exit(2)
+
+
+def open_attempt(found):
+    """The job's record of the attempt while it is running, and its folder."""
+    folder = ROOT / "factory" / "jobs" / found["job"]
+    job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+    for a in job.get("attempts", []):
+        if a["id"] == found["id"] and a["state"] in t3.OPEN_STATES:
+            mine = folder / "attempts" / a["id"]
+            return {"folder": mine, "output": mine / "intake.md", "released": a.get("released") is True}
+    return None
+
+
+def main():
+    found = t3.attempt_in(os.environ.get("T3CODE_THREAD_ID", ""))
+    if not found or found["agent"] != "intake":
+        return
+    try:
+        call = json.loads(sys.stdin.read())
+        tool, given = str(call["tool_name"]), call.get("tool_input")
+        attempt = open_attempt(found)
+        ok, why = t3.guard(ROOT, attempt, tool, given)
+    except Exception as e:  # whatever went wrong, an intake call nobody judged doesn't run
+        refuse(f"the call couldn't be checked ({type(e).__name__}: {e})")
+    if attempt:
+        try:
+            line = {"t": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "tool": tool, "allowed": ok, "why": why,
+                    "canary": isinstance(given, dict) and str(given.get("command", "")).strip() == t3.CANARY}
+            with open(attempt["folder"] / "guard.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(line) + "\n")
+        except OSError as e:
+            refuse(f"the decision couldn't be logged ({e})")
+    if not ok:
+        refuse(why)
+
+
+if __name__ == "__main__":
+    main()
