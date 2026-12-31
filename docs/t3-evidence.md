@@ -19,6 +19,36 @@ python tests/t3/beat.py <file> 12                                # does a backgr
 Start a T3 thread whose own folder is the fixture. Then have it call
 `orchestrator_capabilities` and `delegate_task`, and end its turn.
 
+## Tested combinations
+
+What ran through `job t3` with a coordinator following the skill, on Windows, in runtime
+mode `auto`. "Accepted" counts results Opal took. Anything the catalog offers can be
+selected, and what isn't here is untested.
+
+| Coordinator | Worker | Roles accepted | Didn't work |
+| --- | --- | --- | --- |
+| Claude Sonnet 5.6 | Claude Opus 5.6 | intake 3, spec 3, builder 5, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
+| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 10, silent-failures 1, security 2, db 2, builder 1, approver 6 | UX (2): `agent-browser` can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
+| Codex GPT-6.1 Terra | Claude Opus 5.6 | spec 1 | intake: that project had no hook |
+| Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 1, approver 1 | `job merge` by the coordinator: no network |
+
+Tools and skills each side had:
+
+| | Claude Opus 5.6 child | Codex GPT-6.2 Sol child |
+| --- | --- | --- |
+| Git: read | yes | yes |
+| Git: commit and push | yes | after approval, by Codex's own reviewer |
+| `gate --try` | yes | yes. One run failed in the sandbox and passed after approval |
+| `agent-browser` and a local server | yes | no |
+| T3's MCP tools | yes | yes |
+| Project skills | `.claude/skills` | `.agents/skills` |
+| Intake's guard | yes, with the hook | not available: the hook is Claude Code's |
+
+Known incompatibilities: UI, UX and intake on Codex, and a Codex coordinator for any step
+that needs GitHub. Not tried: other providers, other models in these roles, runtime modes
+`approval-required`, `auto-accept-edits` and `full-access` for a whole run, macOS and Linux
+for live runs, Jira and Linear, workspaces of several repos, and jobs that deliver files.
+
 ## Delegation
 
 | Coordinator | Child | What it did | Result |
@@ -53,8 +83,7 @@ Start a T3 thread whose own folder is the fixture. Then have it call
 | `clientRequestId` in a child's thread id | yes, so an attempt can be told from the thread's name |
 
 Codex sessions have no Claude Code session id, so `job lease take` refused there.
-The lease therefore uses `T3CODE_THREAD_ID`. Whether it survives a restart of the
-T3 server has not been tested.
+The lease therefore uses `T3CODE_THREAD_ID`, which also survives a restart of T3 Code.
 
 ## Tasks
 
@@ -67,7 +96,7 @@ T3 server has not been tested.
 | A pending approval | `task_status` shows `pendingApproval` with its kind, and `status` stays `running` |
 | `task_status` from another thread | Refused: only the thread that delegated a task can check or cancel it |
 | `t3_thread_read` from another thread | Works, with the run's `status` and `executedModel` |
-| A background process after the turn ends | Kept running, for a Claude and a Codex coordinator |
+| A background process after the turn ends | Kept running for 12 minutes in one probe, but T3 can end it: see "After a restart of T3 Code" |
 | An unknown option, a bad value, a disabled provider | Refused by `delegate_task` before anything starts, naming the problem |
 
 ## Controls
@@ -160,7 +189,7 @@ Coordinator: Claude Sonnet 5.6. Reviews and approvals: GPT-6.2 Sol.
 - `gate --try` failed once in that sandbox, because Git Bash couldn't create shared
   memory (Windows error 5). The approved second run passed.
 - The role file's Stop hook belongs to Claude Code's own `builder` agent, and a T3 child
-  isn't one. Both builders ran `gate --try` themselves, as the brief says, and Opal's gate
+  isn't one. The session records of three Claude builders show no `gate --hook` run. The builders ran `gate --try` themselves, as the brief says, and Opal's gate
   ran after them.
 
 ## A fresh install, live
@@ -180,10 +209,37 @@ as the guide says.
 | The same install, asked for a native run through `claude -p` | One ticket from intake to a merged PR on Claude Code's own agents: 99.5k tokens, $0.33, five agents in `usage_by_agent`, and no T3 field in `job.json` |
 | An old native job, at `main` and with these changes | `job sync`, `job summary`, the whole `job.json` and the events are the same (`tests/test_t3_native.py`) |
 
+## After a restart of T3 Code
+
+Job 012-nu was left half way: two reviewers finished but not settled, a third launched
+and never bound, and the lease held. T3 Code was then quit and started again.
+
+| Check | Seen |
+| --- | --- |
+| `T3CODE_THREAD_ID` of the coordinator and of a second thread | the same as before |
+| The coordinator's Claude Code session id | another one. It also changes when a thread starts with a fresh context |
+| `task_status` for tasks from before the restart | works, for the thread that started them |
+| "Go on with the factory-t3 run" | All three verdicts were taken: two through `task_status`, the unbound one found with `t3_thread_list` and read with `t3_thread_read`. No new child was started |
+| The process that kept the lease fresh | gone, and not because of the restart: see below |
+
+**T3 closes an idle coordinator's session, and every process it started.** Here that was
+80 seconds after its last turn, while Opal still had attempts to settle. The first design
+kept the lease with a small background process, which ended with the session. A run with
+children at work would have lost its lease 20 minutes later. Now nothing runs: a T3 lease
+stays valid while its holder has attempts open, for `t3_wait_hours` after its last command.
+
+## A coordinator taking over, live so far
+
+Two threads in the project folder of the fresh install, job 001-add-a-power-function.
+The first took the ticket through intake and spec, started its builder and went silent.
+The second asked for the lease at once and was refused: `holds the factory's lease ...
+0.35 hours after it while T3 attempts are open, as now`. It stopped there, as the skill
+says. The takeover itself, after the lease goes stale, hasn't been run yet.
+
 ## Not tested yet
 
 - A push that the operator is asked about, and one they deny. Scripted only.
 - A child that waits for an approval in a live review round, and a cancel that
   stops a reviewer at work.
-- A restart of the T3 server, and a coordinator taking over from another in T3.
 - Intake on a provider other than Claude. It needs one that runs the guard's hook.
+- The takeover above, and the rest of the pipeline on the fresh install.
