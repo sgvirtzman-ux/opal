@@ -31,13 +31,22 @@ a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
    project's own folder, not in a new worktree.
 2. `job lease take --no-watch --t3`. If it refuses, tell the user its message
    and stop.
-3. Call the T3 tool `orchestrator_capabilities`. Pass its result on stdin to
+3. Check for an update, once per run: follow **Before step 0: check for an
+   update** in `.claude/skills/factory/SKILL.md`. After an update, read this
+   skill again. Then run step 2's command again: the question can wait longer
+   than a lease lasts.
+4. Start the dashboard: `factory/bin/dashboard --detach`. It prints its URL, or
+   says it's already running: tell the user the URL once. If it fails, or
+   your session's sandbox refuses it, pass on the message, tell the user they
+   can run `factory/bin/dashboard` in a terminal, and carry on: the factory
+   doesn't need the dashboard.
+5. Call the T3 tool `orchestrator_capabilities`. Pass its result on stdin to
    `job t3 catalog`. When it asks for a search, call the
    tool again with that `search`, and pass that result to
    `job t3 catalog --search <term>`. If you don't have the tool, say that T3
    Code's MCP server isn't connected to this session, run `job lease release`
    and stop.
-4. `job t3 status`. Settle every open attempt it lists, as **Recovering** says,
+6. `job t3 status`. Settle every open attempt it lists, as **Recovering** says,
    before you start anything new.
 
 To pass a tool's result on stdin, write it to a JSON file in your temporary
@@ -58,7 +67,8 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
 
 ## Checking the setup
 
-When the user asks whether the project is set up for T3: do **Start**, run
+When the user asks whether the project is set up for T3: do **Start** without
+its steps 3 and 4, run
 `job t3 check`, show the user what it prints, and run `job lease release`. It
 says whether every role can run. It can't say whether intake's guard is on:
 only an intake shows that. Start no job.
@@ -117,6 +127,10 @@ who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
 wait on a child, and start nothing to keep the lease: it stays yours for some
 hours while your children work.
 
+**When T3 wakes you**, run `factory/bin/dashboard --detach` again, and say
+nothing about it: T3 can end your session while children work, and the
+dashboard with it. Skip this if it failed at the start.
+
 **A child ended.** Its message to you is not its result, and `completed` only
 means it stopped. Call `task_status` with its task id and pass the result to
 `job t3 update <job> <attempt>`. The script checks what the child did and
@@ -174,11 +188,13 @@ When the user says stop, or you can't go on:
    with its task id, then `task_status`, and pass that to `job t3 update`. It
    counts as stopped only when the script prints `cancelled`. A child that had
    finished first is `cancelled` too, and its result isn't used: say so.
-2. `job lease release`, always last. Tell the user what was cancelled and what
+2. `job summary <jobs>` for the jobs this run touched, and `job lease release`,
+   always last. Leave the dashboard running. Tell the user what was cancelled and what
    stage each job is in.
 
-When a run ends by itself, at `STOP`, `HELD` or `DONE` for every job, run
-`job lease release` too: nothing does it for you. Keep the lease only while a
+When a run ends by itself, at `STOP`, `HELD` or `DONE` for every job, print
+`job summary <jobs>` for the jobs it touched, say what waits for a person, and
+run `job lease release`: nothing does it for you. Keep the lease only while a
 child is working or waits for the user.
 
 If a script says another thread holds the lease, that run has taken over.

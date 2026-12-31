@@ -179,7 +179,7 @@ factory/
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
   bin/route                   risk + surfaces → the job's reviewers and models
-  bin/dashboard               serves dashboard.html on 127.0.0.1; /factory run starts it
+  bin/dashboard               serves dashboard.html on 127.0.0.1; every run starts it
   bin/update-check            is the reference newer than this install? /factory run asks first
   bin/lockcheck               did an edit to the agent files touch a locked guardrail? only the eval loop runs it
   reference.json              the reference URL, branch and commit installed (the installer writes it)
@@ -349,8 +349,10 @@ the matching name to the script's `ValidateSet`.
 
 ## Dashboard
 
-`/factory run` starts it for you and prints the address, normally
-<http://127.0.0.1:8000/dashboard.html>. To start it yourself:
+A run starts it for you and prints the address, normally
+<http://127.0.0.1:8000/dashboard.html>. A run through T3 Code starts it with
+`--detach`: it stops after 12 hours without a visitor, or when T3 ends the
+coordinator's session, and the run starts it again. To start it yourself:
 
 ```bash
 factory/bin/dashboard

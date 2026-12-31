@@ -9,7 +9,7 @@ exit 1
 '''
 __doc__ = """Serve the factory's dashboard on this machine only.
 
-Usage: dashboard [--port N]
+Usage: dashboard [--port N] [--detach]
 
 Serves the factory/ folder at http://127.0.0.1:<port>/dashboard.html, with the
 port from config.json `dashboard_port` (default 8000). It binds to 127.0.0.1,
@@ -17,12 +17,26 @@ so the job files (issue text, specs, reviews) never reach the network. If the
 dashboard already answers on that port, it prints the URL and exits; if
 something else holds the port, it says so and exits 1. Otherwise it serves
 until stopped. `/factory run` starts it in the background.
+
+If another project's dashboard answers there, it names that project's folder
+and exits 1.
+
+--detach starts the server as a process of its own, prints its address and
+exits. The server isn't tied to that command, and stops by itself after 12
+hours without a request. The factory-t3 skill starts it this way, since not
+every provider can keep a command running in the background. T3 Code still
+ends it when it ends the coordinator's session, so the skill runs this again
+each time it is woken.
 """
 
 import functools
 import http.server
 import json
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -35,34 +49,86 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 FACTORY = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
 TITLE = b"<title>Opal</title>"
+FOLDER = FACTORY.as_uri()  # which install a dashboard serves; a URI, since a header holds only ASCII
+IDLE_SECONDS = 12 * 3600
 
 
-def already_serving(url):
-    """True when the factory's dashboard answers at url (no proxy for localhost)."""
+def serving(url):
+    """The folder of the dashboard that answers at url (no proxy for localhost), or None. One from before
+    dashboards said which folder they serve counts as this one."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(url, timeout=2) as res:
-            return TITLE in res.read(4096)
+            return res.headers.get("X-Opal-Folder", FOLDER) if TITLE in res.read(4096) else None
     except OSError:
-        return False
+        return None
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    last_request = time.monotonic()
+
     def log_message(self, format, *args):
         pass  # the board polls every 2s; don't fill the log
+
+    def end_headers(self):
+        QuietHandler.last_request = time.monotonic()
+        self.send_header("X-Opal-Folder", FOLDER)
+        super().end_headers()
+
+
+def stop_when_idle(server):
+    while time.monotonic() - QuietHandler.last_request < IDLE_SECONDS:
+        time.sleep(60)
+    server.shutdown()
+
+
+def detach(port, url):
+    """Start the server in a process of its own and wait until it answers."""
+    command = [sys.executable, str(Path(__file__).resolve()), "--port", str(port), "--stop-when-idle"]
+    # Not in the project's folder: on Windows a process keeps its working folder from being removed.
+    options = {"cwd": tempfile.gettempdir(), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+               "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        try:  # out of the shell's job object too, which can end it with the shell
+            child = subprocess.Popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+        except PermissionError:  # the job object doesn't allow that
+            child = subprocess.Popen(command, creationflags=flags, **options)
+    else:
+        child = subprocess.Popen(command, start_new_session=True, **options)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and child.poll() is None:
+        if serving(url) == FOLDER:
+            print(f"dashboard: {url}")
+            return
+        time.sleep(0.1)
+    if child.poll() is None:
+        child.kill()
+    print(f"dashboard: nothing answered at {url}: port {port} may be taken by something else; "
+          "set dashboard_port in factory/config.json or pass --port", file=sys.stderr)
+    sys.exit(1)
 
 
 def main(argv):
     port = CONFIG.get("dashboard_port", 8000)
+    detached, until_idle = "--detach" in argv, "--stop-when-idle" in argv  # the second is --detach's own
+    argv = [a for a in argv if a not in ("--detach", "--stop-when-idle")]
     if argv[:1] == ["--port"] and len(argv) == 2 and argv[1].isdigit():
         port = int(argv[1])
     elif argv:
         print(__doc__.strip(), file=sys.stderr)
         sys.exit(2)
     url = f"http://127.0.0.1:{port}/dashboard.html"
-    if already_serving(url):
+    there = serving(url)
+    if there == FOLDER:
         print(f"dashboard: already running at {url}")
         return
+    if there:
+        print(f"dashboard: port {port} is taken by the dashboard of another project ({there}); "
+              "set dashboard_port in factory/config.json or pass --port", file=sys.stderr)
+        sys.exit(1)
+    if detached:
+        return detach(port, url)
     handler = functools.partial(QuietHandler, directory=str(FACTORY))
     try:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
@@ -71,6 +137,8 @@ def main(argv):
               f"set dashboard_port in factory/config.json or pass --port", file=sys.stderr)
         sys.exit(1)
     print(f"dashboard: {url}", flush=True)
+    if until_idle:
+        threading.Thread(target=stop_when_idle, args=(server,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

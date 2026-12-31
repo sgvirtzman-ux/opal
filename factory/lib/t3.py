@@ -321,7 +321,10 @@ def brief(agent, agent_md, facts, wanted):
         session = f"{facts['job']}-{what['browser'][0]}"
         lines += [f"- Use the browser session `{session}` and port {facts['port']} only. If the port is taken, don't stop what "
                   "holds it: reply `BLOCKED: port busy`. Before you finish, close that session and stop the server you "
-                  "started, and no other."]
+                  "started, and no other.",
+                  "- Run each `agent-browser` command by itself, with plain text for every argument: no variables, `$(...)`, "
+                  "pipes or second command on the line. Work a path out first, then type it in full. A sandbox rule that "
+                  "allows `agent-browser` may not recognize it in anything longer."]
         if not what["commits"]:
             lines += ["- Save screenshots in your system's temporary folder, never in the worktree or the job folder.",
                       "- Before you finish, add `\"looked_at\"` to access.json: the address of the page you looked at in the "

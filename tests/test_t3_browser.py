@@ -58,6 +58,8 @@ try:
     check("each has the job's session and port for its lens, on one gated commit",
           f"`{j}-ux` and port {ux_port} only" in text(ux) and f"`{j}-ui` and port {ui_port} only" in text(ui)
           and attempt(f, j, ux)["commit"] == attempt(f, j, ui)["commit"] == f.gated(j))
+    check("and is told to keep each browser command plain, so a sandbox's rule knows it",
+          all("Run each `agent-browser` command by itself" in text(c) for c in (ux, ui)))
     ux_server = serve(ux_port)
     code = launch(f, j, "reviewer-code")
     check("a lens at work on its port doesn't hold up another", state(j, code) == "launched")

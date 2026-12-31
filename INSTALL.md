@@ -1148,8 +1148,21 @@ the user what each role should run on. Then add to `factory/config.json`:
 
 Two things to know when choosing:
 
-- Give `ux` and `ui` a Claude target when the checks use `agent-browser`.
-  Codex's sandbox can't write where that tool keeps its session locks.
+- Codex's sandbox stops `agent-browser`, which the `ux` and `ui` reviewers need:
+  it can't write where that tool keeps its session locks. Give them a Claude
+  target, or ask the user to allow the tool in Codex's own rules
+  (`~/.codex/rules/default.rules`), and never edit that file yourself:
+
+  ```
+  prefix_rule(
+      pattern = ["agent-browser"],
+      decision = "allow",
+      justification = "Allow agent-browser to launch and control Chrome.",
+  )
+  ```
+
+  It holds for every Codex session of that user, not only the factory's: they can
+  then all drive a browser outside the sandbox without asking.
 - Intake needs a provider that runs the guard below. Claude does. Skills are
   read from `.claude/skills` by Claude and from `.agents/skills` by Codex, so a
   skill both need goes in both.
