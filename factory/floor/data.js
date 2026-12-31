@@ -211,6 +211,7 @@
       repoColor: typeof job.repo === 'string' && job.repo ? repoColor(config, job.repo) : null,
       cost: Number(job.cost_usd) || 0,
       tokens: tokensOf(job),
+      coverage: job.usage_coverage?.status || null,
       started: job.started || null,
       ended: job.ended || null,
       age,
@@ -269,9 +270,18 @@
   }
 
   // `14.4k tokens / $1.23`, or the cost alone for a job with no count.
-  function spend(cost, tokens) {
+  function spend(cost, tokens, coverage) {
+    if (coverage === 'unknown') return 'cost unknown'
     const money = `$${Number(cost).toFixed(2)}`
-    return Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+    const text = Number.isFinite(tokens) ? `${shortTokens(tokens)} tokens / ${money}` : money
+    return coverage === 'partial' ? `${text} (partial)` : text
+  }
+
+  // What a list's total covers. T3 Code reports no usage, so a job with `usage_coverage` has work no figure here
+  // counts: `unknown` when nothing was counted at all, `partial` when something was, null when nothing is missing.
+  function coverage(jobs) {
+    if (!jobs.some((j) => j.usage_coverage)) return null
+    return jobs.some((j) => Number(j.cost_usd) > 0 || j.tokens > 0) ? 'partial' : 'unknown'
   }
 
   // ---- Events: one poll against the last ------------------------------------
@@ -485,6 +495,7 @@
         cost: raw.reduce((sum, r) => sum + (Number(r.job.cost_usd) || 0), 0),
         // The same jobs' token counts, of those that have one; null when none does.
         tokens: counts.length ? counts.reduce((sum, t) => sum + t, 0) : null,
+        coverage: coverage(raw.map((r) => r.job)),
       }
     }
 
@@ -516,7 +527,7 @@
 
   OW.data = {
     createStore, diff, normalize, readConfig, defaultConfig, hashColor, repoColor,
-    verdictOf, header, section, escalationCause, elapsed, firstLine, shortTokens, spend,
+    verdictOf, header, section, escalationCause, elapsed, firstLine, shortTokens, spend, coverage,
     SHORT, STAGES, DONE, LIVE, CAUSES,
   }
 })(globalThis.OpalWorks = globalThis.OpalWorks || {})

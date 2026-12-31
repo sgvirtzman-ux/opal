@@ -4686,6 +4686,23 @@ def elapsed(job):
     return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
 
 
+def attempts_note(job):
+    """One line on a job's T3 Code attempts: who ran on what, and what waits. None for a job that has none."""
+    tries = job.get("attempts", [])
+    if not tries:
+        return None
+    ran = {}
+    for a in tries:
+        ran.setdefault(f"{a['target']['providerInstanceId']} / {a['target']['model']}", []).append(a["agent"])
+    parts = [f"{model} ({', '.join(dict.fromkeys(agents))})" for model, agents in ran.items()]
+    waits = {"waiting-approval": "waiting for your approval", "waiting-input": "waiting for your answer", "held": "held"}
+    parts += [f"{a['agent']} {waits[a['state']]}" for a in tries if a["state"] in waits]
+    unverified = sum(a["state"] == "completed" and a["model_check"] == "unverified" for a in tries)
+    if unverified:
+        parts.append(f"{unverified} with no reported model")
+    return f"T3: {len(tries)} attempt{'s' if len(tries) != 1 else ''}: " + "; ".join(parts)
+
+
 def cmd_summary(args):
     jobs = [resolve(a) for a in args] if args else all_jobs()
     multi = ws().multi
@@ -4697,11 +4714,17 @@ def cmd_summary(args):
                        "files" if deliverables.kind(j) == "files" else "-",
                        cost_text(j), elapsed(j)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-    for r in rows:
+    for r, j in zip(rows, [None, *jobs]):
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
-    print(f"total {short_tokens(sum(j.get('tokens', 0) for j in jobs))} tokens / ${sum(j['cost_usd'] for j in jobs):.2f} "
-          "(API-equivalent, factory agents only)")
+        note = j and attempts_note(j)
+        if note:
+            print(f"    {note}")
     uncovered = [j for j in jobs if j.get("usage_coverage")]
+    tokens, cost = sum(j.get("tokens", 0) for j in jobs), sum(j["cost_usd"] for j in jobs)
+    if uncovered and not tokens and not cost:
+        print("total unknown")
+    else:
+        print(f"total {short_tokens(tokens)} tokens / ${cost:.2f} (API-equivalent, factory agents only)")
     if uncovered:
         print(f"The total leaves out {sum(j['usage_coverage']['unmeasured_attempts'] for j in uncovered)} T3 Code "
               f"attempt(s) in {len(uncovered)} job(s): T3 doesn't report their usage")
