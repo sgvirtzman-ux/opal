@@ -130,6 +130,13 @@ s1 = state(j, c); r = update(j, c, {"content": [], "structuredContent": c.result
 check("a result still in its tool envelope is unwrapped", (s1, state(j, c)) == ("waiting-input", "launched"), said(r))
 r = update(j, c, c.result("completed", hasPendingChildRuns=True, workState="waiting_for_children"))
 check("a turn that ended with work still going isn't a completion", state(j, c) == "launched", said(r))
+r = update(j, c, dict(c.result("running", pendingApproval={"kind": "command"}), taskId="opal.other", childThreadId=None))
+check("another attempt's short id is refused", r.returncode == 1 and state(j, c) == "launched", said(r))
+short = dict(c.result("running", hasPendingQuestion=True), taskId=c.id); short.pop("childThreadId")
+r = update(j, c, short); check("the attempt's own id stands for T3's long ones", state(j, c) == "waiting-input" and attempt(f, j, c)["task"] == c.task
+                               and attempt(f, j, c)["thread"] == c.thread, said(r))
+long = c.result("running"); long.pop("childThreadId")
+r = update(j, c, long); check("so does T3's long task id without the thread's", state(j, c) == "launched", said(r))
 r = finish(j, c, executed=None)
 check("a run T3 names no model for is taken as unverified", state(j, c) == "completed" and attempt(f, j, c)["model_check"] == "unverified"
       and "(model unverified)" in r.stdout, said(r))
@@ -190,6 +197,22 @@ check("a missing skill blocks the role by name, though it wrote a verdict", stat
 f.set_config(lambda x: x.pop("t3_role_needs"))
 r = update(j3, c3, c3.result("failed"))
 check("a task T3 reports as failed is failed", state(j3, c3) == "failed", said(r))
+
+# ---- Another target, only when asked ------------------------------------------------------
+jt = jobs[24] = gated(f, "24"); ct = launch(f, jt, "reviewer-code")
+r = f.act(COORD, "t3", "retarget", jt, "reviewer-code")
+check("no new target under an attempt at work", r.returncode == 1 and "at work" in r.stderr, said(r))
+update(jt, ct, ct.result("failed")); f.set_config(lambda x: x.update(t3_default_reviewer="opus"))
+ct = launch(f, jt, "reviewer-code")
+check("a retry keeps the job's target though config.json changed", ct.args["target"]["model"] == "gpt-6.2-sol")
+update(jt, ct, ct.result("completed", "gpt-6.2-sol", "BLOCKED: x"))
+stuck = f.act(COORD, "t3", "next", jt).stdout
+r = f.act(COORD, "t3", "retarget", jt, "reviewer-code")
+check("a blocked agent is offered again once it has another target", stuck.startswith("STOP reviewer-code was blocked")
+      and f.act(COORD, "t3", "next", jt).stdout == "DISPATCH reviewer-code\n", stuck)
+check("asked to, the job takes the new one, and says both", r.returncode == 0 and "opus (claudeAgent" in r.stdout and "not sol (codex" in r.stdout
+      and launch(f, jt, "reviewer-code").args["target"]["model"] == "claude-opus-5-6", said(r))
+f.set_config(lambda x: x.update(t3_default_reviewer="sol"))
 
 # ---- What a child may not change ----------------------------------------------------------
 

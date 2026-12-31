@@ -49,9 +49,10 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
   names, each with all of its fields but only the models the targets name
 - from `delegate_task`: `taskId`, `childThreadId`, `status`,
   `providerInstanceId`, `model`
-- from `task_status`: `taskId`, `childThreadId`, `status`, `workState`,
-  `hasPendingChildRuns`, `providerInstanceId`, `model`, `executedModel`,
-  `pendingApproval`, `hasPendingQuestion`, and the first line of `summary`
+- from `task_status`: `taskId`, `status`, `workState`, `hasPendingChildRuns`,
+  `providerInstanceId`, `model`, `executedModel`, `pendingApproval`,
+  `hasPendingQuestion`, and the first line of `summary`. Here `taskId` may be
+  just the attempt id that T3's long id ends with
 - from `t3_thread_read`: `thread` and `recentRuns`
 
 ## Moving a job
@@ -98,14 +99,17 @@ another.
 **`failed` or `blocked`.** After `failed`, `next` says whether the agent runs
 once more. After `blocked` it prints `STOP` with what was missing: tell the
 user, let the job's other agents finish, and start the blocked one again only
-when they say it is put right.
+when they say it is put right. A job keeps the targets it began with. When the
+user has changed `config.json` and wants this job to use the new target, run
+`job t3 retarget <job> <agent>`. Never do that on your own.
 
 ## A review of one job
 
 When the user asks for a T3 review of a job that is in `review`, or in `gate`
 with its build done: do **Start**, then **Moving a job** for that job only.
 Stop when `next` prints `STOP` or `DONE`. Report each reviewer's verdict with
-the model that ran it, and the job's stage.
+the model that ran it, and the job's stage. A `STOP` that says the next role
+can't run through T3 yet is the expected end of a review, not a problem.
 
 ## Stopping
 

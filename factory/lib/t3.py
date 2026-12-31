@@ -312,7 +312,10 @@ def brief(agent, agent_md, facts, wanted):
                   "holds it: reply `BLOCKED: port busy`. Before you finish, close that session and stop the server you "
                   "started, and no other."]
         if not what["commits"]:
-            lines += ["- If you couldn't look at a page the change shows on, that is BLOCKED, never a PASS."]
+            lines += ["- Save screenshots in your system's temporary folder, never in the worktree or the job folder.",
+                      "- Before you finish, add `\"looked_at\"` to access.json: the address of the page you looked at in the "
+                      "browser, or `none: <why>` when the change shows on no page. If it shows on a page you couldn't look at, "
+                      "that is BLOCKED, never a PASS."]
     lines += ["", "## Finish", "",
               "Write your output file, then reply with one line: its first line, exactly as it is on disk.", "",
               "---", "", "# Role instructions", "", role_text(agent_md)]

@@ -151,6 +151,8 @@ Usage:
   job t3 cancel <job> <attempt> [--not-launched]
                                  the attempt is to stop; it counts as stopped when an update says so
   job t3 discard <job> <attempt> a person looked at a held attempt (what they found on stdin): the agent may run again
+  job t3 cleanup <job> <attempt> close the browser session and stop the dev server an ended attempt left on its port
+  job t3 retarget <job> <agent>  give an agent the target config.json names now. Without it a job keeps the one it had
   job t3 status [<job>]          the job's attempts, or every job's open ones, and what to do about each
   job t3 beat <token>            keep the lease fresh while attempts are open; `bind` starts it by itself
   job t3 roles                   what each role may write and needs, and how each limit on it holds
@@ -172,6 +174,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -3711,7 +3714,7 @@ def t3_problems(catalog, targets):
 #   held              it can't be trusted (wrong model, a file it may not touch): a person looks first
 #   stale             it ended after its round or stage had passed
 
-T3_ROLES = tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db"))
+T3_ROLES = tuple(f"reviewer-{r}" for r in ("code", "security", "silent-failures", "db", "ux", "ui"))
 T3_WAIT_HOURS = 4  # how long the heartbeat outlives the coordinator's last command
 T3_PURPOSE = ("The operator of this repository's software factory (Opal) started this run in T3 Code and set it up to "
               "give its steps to child tasks.")
@@ -3774,6 +3777,72 @@ def agent_port(job, agent):
     return ports["base"] + ports["step"] * job_number(job["id"]) + slot[1] if slot and ports else None
 
 
+def port_busy(port):
+    """Whether something on this machine listens on the port."""
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            if s.connect_ex((host, port)) == 0:
+                return True
+    return False
+
+
+def listeners(port):
+    """The ids of the processes that listen on the port."""
+    if os.name == "nt":
+        out = run(["netstat", "-ano", "-p", "tcp"], check=False).stdout + run(["netstat", "-ano", "-p", "tcpv6"], check=False).stdout
+        return sorted({int(p[4]) for p in map(str.split, out.splitlines())
+                       if len(p) == 5 and p[3] == "LISTENING" and p[1].endswith(f":{port}")})
+    if shutil.which("lsof"):
+        return sorted({int(p) for p in run(["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"], check=False).stdout.split()})
+    out = run(["ss", "-Hltnp", f"sport = :{port}"], check=False).stdout
+    return sorted({int(p) for p in re.findall(r"pid=(\d+)", out)})
+
+
+def process_age(pid):
+    """Seconds since a process started, or None when that can't be told."""
+    cmd = (["powershell", "-NoProfile", "-Command", f"[int]((Get-Date) - (Get-Process -Id {pid}).StartTime).TotalSeconds"]
+           if os.name == "nt" else ["ps", "-o", "etimes=", "-p", str(pid)])
+    out = run(cmd, check=False).stdout.strip()
+    return int(out) if out.lstrip("-").isdigit() else None
+
+
+def leftover_server(job):
+    """The newest ended browser attempt whose port is still in use, or None. Its port was free when it started."""
+    newest = {a["port"]: a for a in job.get("attempts", []) if a.get("port")}
+    return next((a for a in newest.values() if a.get("ended") and not a.get("cleaned") and port_busy(a["port"])), None)
+
+
+def cmd_t3_cleanup(job, a):
+    """Close the browser session and stop the server an ended attempt left, and nothing else: only a process that
+    began to listen on the attempt's own port while the attempt ran."""
+    require_t3_lease()
+    require(a.get("port"), f"{a['agent']} has no port or browser session")
+    require(a.get("ended"), f"{a['id']} is {a['state']}: its server may be in use")
+    require(a is [b for b in job["attempts"] if b.get("port") == a["port"]][-1], f"a newer attempt uses port {a['port']}")
+    session = f"{job['id']}-{t3.role(a['agent'])['browser'][0]}"
+    browser = shutil.which("agent-browser")
+    if browser:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([browser, "--session", session, "close"], capture_output=True, timeout=30)
+    began = datetime.fromisoformat(a["created"].replace("Z", "+00:00"))
+    ended = datetime.fromisoformat(a["ended"].replace("Z", "+00:00"))
+    for pid in listeners(a["port"]):
+        age = process_age(pid)
+        start = None if age is None else datetime.now(timezone.utc) - timedelta(seconds=age)
+        require(start and began - timedelta(seconds=2) <= start <= ended + timedelta(seconds=2),
+                f"port {a['port']} is held by process {pid}, which didn't start during attempt {a['id']}. It isn't the "
+                "factory's to stop: ask the user")
+        run(["taskkill", "/PID", str(pid), "/T", "/F"] if os.name == "nt" else ["kill", str(pid)], check=False)
+    deadline = time.monotonic() + 10
+    while port_busy(a["port"]) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    require(not port_busy(a["port"]), f"port {a['port']} is still in use")
+    a["cleaned"] = now()
+    save(job)
+    print(f"{a['id']}: session {session} closed, port {a['port']} free")
+
+
 def attempt_purpose_note(job, agent):
     """What this role needs to know beyond the header."""
     names = advisory(job)
@@ -3809,7 +3878,7 @@ def failed_tries(job, agent):
 def start_line(job, agent):
     """The `next` line for an agent that has to run: a blocked one first needs a person to put something right."""
     mine = [a for a in job.get("attempts", []) if a["agent"] == agent and (a["stage"], a["round"]) == (job["stage"], job["round"])]
-    if mine and mine[-1]["state"] == "blocked":
+    if mine and mine[-1]["state"] == "blocked" and t3_target(job, agent) == mine[-1]["target"]:  # not since `retarget`
         return (f"STOP {agent} was blocked: {mine[-1]['why']}. Once that is put right, start it again with "
                 f"`job t3 dispatch {job['id']} {agent}`")
     return f"DISPATCH {agent}"
@@ -3834,6 +3903,9 @@ def t3_next(job):
     if unsupported:
         return lines + [f"STOP {job_id} is in {stage}: {', '.join(unsupported)} can't run through T3 Code yet. Go on with "
                         "a native run (`job lease take --native`)"]
+    left = leftover_server(job)
+    if left:
+        return lines + [f"RUN factory/bin/job t3 cleanup {job_id} {left['id']}"]
     if stage == "review":
         waiting = [a for a in due if job["reviews"].get(a.removeprefix("reviewer-")) not in ("PASS", "CHANGES")]
         spent = [a for a in waiting if failed_tries(job, a) >= 2]
@@ -3874,6 +3946,26 @@ def t3_next(job):
     return [f"DONE {stage}"]
 
 
+def cmd_t3_retarget(job, agent):
+    """Give one of the job's roles the target config.json names now. A retry keeps the old one until someone asks."""
+    require_t3_lease()
+    require(agent in [a for a in t3_stage_agents(job)], f"{job['id']} is in {job['stage']}, which doesn't start {agent}")
+    require(not [a for a in open_attempts(job) if a["agent"] == agent], f"{agent} has an attempt at work: see job t3 status {job['id']}")
+    old = t3_target(job, agent)
+    if agent in AGENT_MODELS:
+        job.get("t3_targets", {}).pop(agent, None)
+    else:
+        job["agents"].get("t3", {}).pop(agent.removeprefix("reviewer-"), None)
+    new = t3_target(job, agent)
+    problem = t3.target_problem(t3_catalog(), new)
+    require(not problem, f"{agent} keeps {old['target']}: {problem and problem[1]}")
+    keep_t3_target(job, agent, new)
+    _queued.setdefault(job["id"], []).append({"event": "attempt", "agent": agent, "status": "retargeted", "from": old, "to": new})
+    save(job)
+    show = lambda t: f"{t['target']} ({t['providerInstanceId']} / {t['model']} {json.dumps(t['options'])})"
+    print(f"{job['id']}: {agent} runs on {show(new)}" + (", as before" if new == old else f" from now on, not {show(old)}"))
+
+
 def cmd_t3_next(job):
     require_t3_lease()
     lines = t3_next(sync(job))
@@ -3891,6 +3983,12 @@ def t3_launchable(job, agent):
     catalog, targets = t3_catalog(), {a: t3_target(job, a) for a in due}
     lines = t3_problems(catalog, targets)  # every role the stage starts, so a round never begins with one it can't finish
     require(not lines, f"{job['id']} is held in {job['stage']}, and nothing was started:\n" + "\n".join(lines))
+    at_work = {a["agent"] for a in open_attempts(job)}
+    busy = [f"{a} needs port {agent_port(job, a)}" for a in due if a not in at_work and agent_port(job, a)
+            and (job["stage"] != "review" or job["reviews"].get(a.removeprefix("reviewer-")) not in ("PASS", "CHANGES"))
+            and port_busy(agent_port(job, a))]
+    require(not busy, f"{job['id']} is held in {job['stage']}: {'; '.join(busy)}, and something listens there. If `job t3 next` "
+                      "names a cleanup, run it. Otherwise ask the user what it is, or change `ports` in config.json")
     if job["stage"] in ("review", "approve"):
         moved = off_gated_commit(job)
         require(not moved, f"{job['id']}: {moved}")
@@ -3953,7 +4051,7 @@ def cmd_t3_dispatch(job, agent, not_launched=False):
          "stage": job["stage"], "round": job["round"], "n": len(mine) + 1, "state": "intent", "created": now(), "t": now(),
          "coordinator": lease["holder"], "target": target, "options": t3.request_options(catalog, target),
          "task": None, "thread": None, "executed": None, "model_check": "unverified",
-         "commit": state["head"] if state else None}
+         "commit": state["head"] if state else None, "port": agent_port(job, agent)}
     if not what["commits"]:
         require(not state or not state["status"], f"{job['id']}: the worktree has uncommitted changes:\n{state and state['status']}")
     folder = attempt_folder(job, a)
@@ -4039,6 +4137,8 @@ def settle(job, a, reply):
         return "blocked", " ".join(reply.split())[:400]
     if line is None:
         return "failed", f"it wrote no {out.name}"
+    if what["browser"] and not what["commits"] and not (isinstance(access, dict) and str(access.get("looked_at") or "").strip()):
+        return "failed", "it doesn't say which page it looked at (looked_at in access.json), so its verdict can't count"
     if gone:
         return "failed", "it never reported on what it needs (access.json)"
     if not t3.valid_first_line(a["agent"], line):
@@ -4058,6 +4158,10 @@ def cmd_t3_update(job, a, data):
     t3.check_whole(data)
     report = t3.read_report(data)
     require(a["thread"], f"{a['id']} isn't tied to a task yet: use job t3 bind")
+    if report["task"] == a["id"]:  # the end of T3's long ids, for short
+        report["task"] = a["task"]
+    if report["thread"] is None and report["task"] and report["task"] == a["task"]:
+        report["thread"] = a["thread"]
     require(report["thread"] == a["thread"] and (report["task"] in (None, a["task"]) or a["task"] is None),
             f"that result is of another task than {a['id']}'s")
     a["task"] = a["task"] or report["task"]  # bound from the child's thread, which doesn't name the task
@@ -4298,6 +4402,11 @@ def cmd_t3(args):
     elif len(args) == 3 and args[0] == "discard":
         job = resolve(args[1])
         cmd_t3_discard(job, find_attempt(job, args[2]), sys.stdin.read())
+    elif len(args) == 3 and args[0] == "retarget":
+        cmd_t3_retarget(resolve(args[1]), args[2])
+    elif len(args) == 3 and args[0] == "cleanup":
+        job = resolve(args[1])
+        cmd_t3_cleanup(job, find_attempt(job, args[2]))
     elif len(args) == 2 and args[0] == "next":
         cmd_t3_next(resolve(args[1]))
     elif args[:1] == ["status"] and len(args) <= 2:
