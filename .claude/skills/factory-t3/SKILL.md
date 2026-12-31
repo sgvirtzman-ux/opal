@@ -56,6 +56,13 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
   just the attempt id that T3's long id ends with
 - from `t3_thread_read`: `thread` and `recentRuns`
 
+## Checking the setup
+
+When the user asks whether the project is set up for T3: do **Start**, run
+`job t3 check`, show the user what it prints, and run `job lease release`. It
+says whether every role can run. It can't say whether intake's guard is on:
+only an intake shows that. Start no job.
+
 ## Moving a job
 
 Run `job t3 next <job>`. It prints what to do now, one line each. Do every

@@ -163,6 +163,23 @@ Coordinator: Claude Sonnet 5.6. Reviews and approvals: GPT-6.2 Sol.
   isn't one. Both builders ran `gate --try` themselves, as the brief says, and Opal's gate
   ran after them.
 
+## A fresh install, live
+
+A Claude Sonnet 5.6 thread got an empty folder's worth of app and `INSTALL.md`, and
+nothing else about Opal. It installed the factory with the T3 section, committed and
+pushed it. `job check-tracker` passed, `job t3 check` printed `T3 CHECK: PASS` for all
+13 role entries, and the project's checks passed in a fresh worktree. It added no hook,
+as the guide says.
+
+## Without T3, and on Claude Code's own agents
+
+| Case | Seen |
+| --- | --- |
+| `execution` `t3`, `job lease take` in a terminal | Refused. It names `delegate_task`, every role with its target, and how to start in T3 Code. No lease, no job |
+| `execution` `t3`, a real `claude -p "/factory run"` | It stopped with that message and changed nothing |
+| The same install, asked for a native run through `claude -p` | One ticket from intake to a merged PR on Claude Code's own agents: 99.5k tokens, $0.33, five agents in `usage_by_agent`, and no T3 field in `job.json` |
+| An old native job, at `main` and with these changes | `job sync`, `job summary`, the whole `job.json` and the events are the same (`tests/test_t3_native.py`) |
+
 ## Not tested yet
 
 - A push that the operator is asked about, and one they deny. Scripted only.

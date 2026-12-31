@@ -893,7 +893,7 @@ Then tell the user, in a few lines:
   usual; the next `/factory run` sees the merge and finishes the job. PR review
   comments go back to the factory with `/factory <anything>`. For a squash
   merge, tell the factory it's merged.
-- Intake runs on Fable, once per issue. Depending on their plan, Fable can
+- Unless `agent_models` or a T3 target says otherwise, intake runs on Fable, once per issue. Depending on their plan, Fable can
   bill to usage credits rather than the plan's included usage.
 - To start carefully, set `concurrency` to 1 in `factory/config.json` and read
   every PR until they trust it.
@@ -1078,15 +1078,22 @@ Without it, intake is `blocked` and never sees a ticket; every other role works.
 **4. Verify.** In a T3 thread in the project's root:
 
 ```
-Use the factory-t3 skill to check this project's T3 setup: take the lease, read the catalog, run `job t3 check`, and release the lease.
+Use the factory-t3 skill to check this project's T3 setup.
 ```
 
-It must print `T3 CHECK: PASS` with one line per role. If the skill isn't
-found, `.claude/skills/factory-t3/SKILL.md` (Claude) or
+It must print `T3 CHECK: PASS` with one line per role. Use a new thread: one that
+was open before the install may not list the skill. If a new one doesn't find it
+either, `.claude/skills/factory-t3/SKILL.md` (Claude) or
 `.agents/skills/factory-t3/SKILL.md` (Codex) is missing, or the thread isn't in
 the project's root.
 
-**Using it.** Ask for the skill in a thread:
+**5. Say so in `AGENTS.md`.** Add to its **Software factory** section: "Agents
+run through T3 Code: start a thread in this folder and ask for the `factory-t3`
+skill. `/factory run` uses Claude Code's own agents." With `execution` set to
+`"t3"`, end it with "and stops unless a native run is asked for."
+
+**Using it.** Ask for the skill in a thread, and name the issues or jobs. It
+doesn't drain the queue by itself:
 
 - `Use the factory-t3 skill to run issue 12.`
 - `Use the factory-t3 skill to run a T3 review of job 004-dark-mode.`
