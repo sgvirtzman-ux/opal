@@ -21,10 +21,12 @@ Routed reviewers named in `advisory_reviewers` are recorded as advisory: they
 review every round, but their CHANGES never send the job back or hold it from
 approval.
 
-An entry is a model name, or `{"model": ..., "effort": ...}`. Models go in
-`agents.reviewers`; the effort of reviewers whose entry sets one goes in
-`agents.effort`, which is left out when none does. Every entry in both tables
-is checked before anything is recorded.
+An entry is a model name, or `{"model": ..., "effort": ..., "t3": ...}`. Models
+go in `agents.reviewers`; the effort of reviewers whose entry sets one goes in
+`agents.effort`, which is left out when none does. The T3 Code target of each
+reviewer that has one goes in `agents.t3`, resolved, so a later config.json
+edit doesn't change what the job's reviews run on. Every entry in both tables
+is checked before anything is recorded (factory/lib/routing.py).
 """
 
 import json
@@ -40,42 +42,14 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 
 FACTORY = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+sys.path.insert(0, str(FACTORY / "lib"))
+import routing  # noqa: E402
 
 
 def die(msg):
     print(f"route: {msg}", file=sys.stderr)
     sys.exit(1)
-
-
-def reviewer_entry(section, key, value):
-    """One review_routing or surface_reviewers entry as (model, effort or None); dies on a bad one."""
-    if isinstance(value, str) and value.strip():
-        return value, None
-    if not isinstance(value, dict):
-        die(f"config.json {section}: {key} must be a model name or an object with model and effort, "
-            f"not {json.dumps(value)}")
-    for k in value:
-        if k not in ("model", "effort"):
-            die(f"config.json {section}: {key} has unknown key {json.dumps(k)}; only model and effort are allowed")
-    if "model" not in value:
-        die(f"config.json {section}: {key} has no model")
-    if not isinstance(value["model"], str) or not value["model"].strip():
-        die(f"config.json {section}: {key} model must be a model name, not {json.dumps(value['model'])}")
-    if "effort" in value and (not isinstance(value["effort"], str) or value["effort"] not in EFFORTS):
-        die(f"config.json {section}: {key} effort must be one of {', '.join(EFFORTS)}, "
-            f"not {json.dumps(value['effort'])}")
-    return value["model"], value.get("effort")
-
-
-def table(section):
-    """config.json review_routing or surface_reviewers, every entry checked: {name: {reviewer: (model, effort)}}."""
-    parsed = {}
-    for name, entries in CONFIG.get(section, {}).items():
-        if not isinstance(entries, dict):
-            die(f"config.json {section}: {name} must be an object, not {json.dumps(entries)}")
-        parsed[name] = {r: reviewer_entry(section, f"{name}.{r}", v) for r, v in entries.items()}
-    return parsed
 
 
 def main(argv):
@@ -89,29 +63,21 @@ def main(argv):
         die(res.stderr.strip())
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text(encoding="utf-8"))
     intake = job["intake"] or die(f"{job_id} has no intake.md")
-    if "review_routing" not in CONFIG:
-        die("config.json has no review_routing section")
-    routing, surface_reviewers = table("review_routing"), table("surface_reviewers")
-    risk = routing.get(intake["risk"]) or die(
-        f"risk {intake['risk']!r} isn't in config.json review_routing ({', '.join(routing)})")
-    routed = dict(risk)
-    surfaces = list(intake["surfaces"])
-    for surface in CONFIG.get("deliverable_surfaces", {}).get(intake.get("deliverable", "code"), []):
-        if surface not in surfaces:
-            surfaces.append(surface)
-    for surface in surfaces:
-        extra = surface_reviewers.get(surface)
-        if extra is None:
-            die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(surface_reviewers)})")
-        routed.update(extra)
-    reviewers = {r: model for r, (model, _) in routed.items()}
+    try:
+        routed = routing.routed(CONFIG, intake)
+        targets = routing.reviewer_targets(CONFIG, routed)
+    except routing.ConfigError as e:
+        die(str(e))
+    reviewers = {r: entry["model"] for r, entry in routed.items()}
     agents = {"reviewers": reviewers}
     advisory = [r for r in reviewers if r in CONFIG.get("advisory_reviewers", [])]
     if advisory:
         agents["advisory"] = advisory
-    effort = {r: e for r, (_, e) in routed.items() if e}
+    effort = {r: entry["effort"] for r, entry in routed.items() if "effort" in entry}
     if effort:
         agents["effort"] = effort
+    if targets:
+        agents["t3"] = targets
     res = subprocess.run([sys.executable, job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(res.stderr.strip())
