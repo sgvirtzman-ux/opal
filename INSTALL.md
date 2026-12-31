@@ -31,7 +31,7 @@ clones side by side, it's a **workspace**: one factory builds in all of those
 repos, picking the repo per job. Confirm with the user, then follow the same
 steps with the changes in **Workspace install** at the end.
 
-## 0. Choose the tracker, the code host and what Git keeps, and check the project
+## 0. Choose the tracker, the code host, what Git keeps and where agents run, and check the project
 
 Ask the user where the factory's issues live:
 
@@ -79,6 +79,18 @@ files are on `origin/<base_branch>` already
 lists them), the team commits its factory: tell the user, and don't make a local
 install over it, since Git overwrites ignored files when it checks out tracked
 ones.
+
+Then ask where the factory's agents should run, unless the user's request
+already says:
+
+- **Claude Code** (the default): `/factory run` runs every step on Claude Code's
+  own agents. Nothing more to set up.
+- **T3 Code**: the `factory-t3` skill, in a T3 Code thread, runs each step as a
+  child task on the provider and model the user chooses for it, Claude or not.
+  `/factory run` still works. After step 3 and before step 4, follow
+  **Running agents through T3 Code** below.
+
+Take an unclear answer as Claude Code. T3 Code can be set up later, too.
 
 Stop and tell the user if any of these fail:
 
@@ -959,7 +971,10 @@ here has to be on that branch there before the first run.
 Then tell the user, in a few lines:
 
 - Label one or two small issues `factory`, then run `/factory run` in Claude
-  Code from the project root.
+  Code from the project root. If they chose T3 Code and its setup is done, start
+  a T3 Code thread in the project's root folder instead, not in a new worktree,
+  and say `Use the factory-t3 skill to run the factory.` There, they talk to the
+  factory in that thread wherever a line below says `/factory`.
 - On Jira: label a ticket `factory` once it's in `ready_status`. The factory
   moves it to `start_status` when it starts and to `merged_status` when its
   work merges, with a comment saying how. If the workflow refuses a move, the
@@ -1076,14 +1091,15 @@ rather than weaken a check. `factory/bin/job check-tracker` checks every repo
 3.5.
 
 **4. Hand over.** There's nothing to commit or push. Tell the user to start
-Claude Code in the workspace folder and run `/factory` there; that the factory
+Claude Code in the workspace folder and run `/factory` there (or, if they chose
+T3 Code, a thread in that folder, as in step 4 above); that the factory
 picks the repo per issue, and a `factory:<repo>` label fixes it; and that a
 job builds in one repo, so an issue that spans repos is cut down to its main
 repo, and the factory files a ticket for each other repo, each its own job.
 
 ## Running agents through T3 Code
 
-Optional, and only when the user asks for it. In T3 Code,
+For a user who chose T3 Code in step 0, or who asks for it later. In T3 Code,
 a coordinator thread can give each of the factory's steps to a child task on
 the provider and model you choose per role. Without this section the factory
 runs on Claude Code's own agents, as always. `docs/t3-code.md` in the
@@ -1093,6 +1109,11 @@ combinations have been tried.
 It covers runs that someone starts in a thread and that run on this machine.
 Watching the queue needs a coordinator on Claude. Scheduled runs, and jobs
 spread over several machines, stay with Claude Code's own agents.
+
+Steps 2 and 4 need T3's tools, which only a T3 Code thread has. If you are
+running anywhere else, finish the install without this section, then tell the
+user to start a T3 Code thread in the project's root folder and ask it to follow
+this section.
 
 **1. Check.** Ask the user to:
 

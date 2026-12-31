@@ -4,14 +4,14 @@
 </picture>
 &emsp;&emsp;
 <picture>
-  <img src="https://png.pngtree.com/png-vector/20190605/ourmid/pngtree-heart-icon-png-image_1486517.png" alt="loves" height="48" style="vertical-align: top; padding-top: 8px;">
+  <img src="docs/assets/pngtree-heart-icon-png-image_1486517.png" alt="loves" height="48" style="vertical-align: top; padding-top: 8px;">
 </picture>
 &emsp;&emsp;
 <picture>
-  <img src="https://github.com/pingdotgg/t3code/raw/main/assets/prod/t3-black-web-icon-192x192.png" alt="T3" height="64">
+  <img src="docs/assets/t3-black-web-icon-192x192.png" alt="T3" height="64">
 </picture>
 
-# Software Factory for Claude Code
+# Software Factory for Claude Code and T3 Code
 
 A software factory that works through your issues, in GitHub Issues, Jira
 Cloud or Linear, on code hosted anywhere git runs. Label an issue `factory`, run
@@ -21,7 +21,16 @@ opens and merges the pull request when it's sure and hands you the rest. On
 any other host (Azure DevOps, GitLab, Bitbucket) it hands your team a
 finished, reviewed branch to open a PR from, and notices when you merge it.
 
+It runs in either of two apps, from the same install:
+
+- **Claude Code**: `/factory run` runs every step on Claude Code's own agents.
+- **[T3 Code](https://github.com/pingdotgg/t3code)**: the `factory-t3` skill
+  runs each step as a child task, on the provider and model you choose for it,
+  Claude or not.
+
 ## Install
+
+### From Claude Code
 
 Open Claude Code in your project and paste:
 
@@ -32,7 +41,8 @@ https://github.com/sgvirtzman-ux/opal/tree/main
 ```
 
 Your agent reads [`INSTALL.md`](INSTALL.md), asks where your issues and your
-code live (one repo, or a folder of several clones), copies the skill, agents, scripts and dashboard, fills
+code live (one repo, or a folder of several clones) and whether agents should
+run in Claude Code or T3 Code, copies the skill, agents, scripts and dashboard, fills
 `factory/checks.sh` with your project's real test, lint, typecheck and build
 commands, tailors the reviewers to your stack, creates the labels, and checks
 that `checks.sh` passes on `main`.
@@ -42,7 +52,47 @@ stay local by default: Git ignores them, and only a section in `AGENTS.md` is
 committed, after you have seen it. The agent asks whether you would rather
 commit the whole install, so that your team shares one factory.
 
-You need Claude Code 2.1.257 or later, `python3` 3.10 or later, and a git
+### From T3 Code
+
+Open the project's root folder as a project in T3 Code, sign in to the
+providers you want in T3 Code's settings, start a thread in that folder (not in
+a new worktree), and paste:
+
+```text
+Install this software factory in this project from the reference repository,
+and set it up to run its agents through T3 Code:
+
+https://github.com/sgvirtzman-ux/opal/tree/main
+```
+
+The install is the same as above. The second line of the prompt adds
+**Running agents through T3 Code** in [`INSTALL.md`](INSTALL.md): your agent
+asks which provider and model each role should run on, and writes them to
+`factory/config.json`. One step is yours: add the intake guard, a hook the agent
+shows you, to the project's Claude settings. Without it, intake is blocked and
+no new ticket starts. Intake has to run on a provider that runs that hook, and
+Claude does.
+
+Then check the setup in a new thread. It should print `T3 CHECK: PASS`:
+
+```text
+Use the factory-t3 skill to check this project's T3 setup.
+```
+
+If the factory is already installed, [update it](#updating) first, then ask for
+the T3 setup alone:
+
+```text
+Set up the software factory in this project to run its agents through T3 Code,
+following INSTALL.md in the reference repository:
+
+https://github.com/sgvirtzman-ux/opal/tree/main
+```
+
+### Requirements
+
+You need Claude Code 2.1.257 or later (for a T3 Code run, T3 Code and a sign-in
+to each provider you use), `python3` 3.10 or later, and a git
 remote you can push to. For GitHub PRs or GitHub Issues you also need an
 authenticated [`gh`](https://cli.github.com/); for Jira, an Atlassian API
 token; for Linear, a personal API key. If your project has pages, the builder and the UX and UI reviewers also
@@ -50,8 +100,9 @@ need the `agent-browser` CLI to look at them.
 
 ### Updating
 
-To move an existing install to the latest version, open Claude Code where you
-installed it (the project, or the workspace folder) and paste:
+To move an existing install to the latest version, open Claude Code, or a T3
+Code thread, where you installed it (the project's root or the workspace
+folder, not a new worktree) and paste:
 
 ```text
 Update the software factory in this project from the reference repository:
@@ -64,10 +115,12 @@ replaces the files that are the same in every install, merges the ones it
 tailored to your project without losing that tailoring, adds any new config
 keys and labels, and leaves `checks.sh` alone. It asks before changing a
 setting you may have chosen (reviewer routing, concurrency, rounds), or adding
-an optional tool. Run it between jobs, not while `/factory run` is working.
+an optional tool. It keeps your T3 Code settings, and doesn't add any to an
+install that has none. Run it between jobs, not while a run is working in
+either app.
 
-`/factory run` checks the reference for a newer version before it starts the
-dashboard, and asks whether to update first: yes runs the update above, no
+Every run, from `/factory run` or `factory-t3`, checks the reference for a
+newer version before it starts the dashboard, and asks whether to update first: yes runs the update above, no
 carries on with the install you have. If a job is mid-stage or the working
 tree isn't clean, it only says an update is waiting. If it can't reach the
 reference, it says so and carries on. An install from before this check has no
@@ -116,11 +169,13 @@ a reopen doesn't restart it. A reopened ticket the factory never worked on
 stays with its owner: labeled `factory`, it gets a new ticket, linked to it,
 that the factory works from instead.
 
-One Claude Code session orchestrates every job, `concurrency` at a time
-(default 3). Each job gets its own git worktree and branch. All state lives in
-`factory/jobs/`, so if the session dies, `/factory run` picks every job back up.
+One Claude Code session or T3 Code thread orchestrates every job,
+`concurrency` at a time (default 3). Each job gets its own git worktree and branch. All state lives in
+`factory/jobs/`, so if the session dies, the next run picks every job back up.
 
 ## Commands
+
+### In Claude Code
 
 ```
 /factory              same as /factory run
@@ -131,45 +186,69 @@ One Claude Code session orchestrates every job, `concurrency` at a time
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
 ```
 
+### In T3 Code
+
+Start a thread in the project's root folder, not in a new worktree, and ask for
+the `factory-t3` skill:
+
+| Say | What it does |
+| --- | --- |
+| `Use the factory-t3 skill to run the factory.` | Drains the queue, like `/factory run` |
+| `Use the factory-t3 skill to run the factory with --watch.` | The same, then keeps watching for new tickets; needs a coordinator thread on Claude |
+| `Use the factory-t3 skill to run issue 12.` | Runs that issue and no other |
+| `Use the factory-t3 skill to run a T3 review of job 004-dark-mode.` | Runs that job's reviewers only |
+| `Stop watching.` | Ends the watch; jobs at work finish |
+| `Stop the factory-t3 run.` | Cancels every child task and ends the run |
+| `Go on with the factory-t3 run.` | Resumes after a stop or a restart, in the same thread or a new one |
+
+Give feedback, or approve a spec, in the same thread in plain words. When a
+child task waits for an approval or an answer, give it in that child's thread.
+
+`/factory run` uses Claude Code's own agents even when T3 targets are set. To
+make it stop and point at T3 Code instead, set `"execution": "t3"` in
+`factory/config.json`. [`docs/t3-code.md`](docs/t3-code.md) lists what each role
+may do in a T3 run.
+
+### In both
+
 You approve by merging the PR on GitHub. To change an escalated PR, tell the
-factory what you want with `/factory`. To drop a job that waits on you or on
-its author, or that is parked, tell the factory to reject it.
+factory what you want, with `/factory` or in the T3 Code thread. To drop a job
+that waits on you or on its author, or that is parked, tell the factory to reject it.
 
 Close a ticket or take its `factory` label off while its job runs, and the job
 is parked before its next step: it keeps its branch, PR and files but frees its
 slot. Reopen or relabel the ticket and `/factory run` picks the job up where it
 stopped.
 
-To run each step on the provider and model you choose, Claude or not, start the
-run from a [T3 Code](docs/t3-code.md) thread instead: ask for the `factory-t3`
-skill. It drains the queue, watches it with `--watch`, or runs the issues you name. It needs targets in `factory/config.json`, which **Running agents through
-T3 Code** in [`INSTALL.md`](INSTALL.md) sets up.
-
 `/factory run` ends when the queue is empty. With `--watch`, or
 `idle_watch_enabled: true` in `factory/config.json`, it prints that batch's
 summary and keeps watching instead: a ticket you label later starts by itself.
 The watcher is a script, so waiting costs next to no tokens, but the session
-and the machine have to stay up. `/factory stop` ends it. Jobs stopped mid-step
-keep their stage and resume at the next `/factory run`.
+and the machine (and T3 Code, for a run there) have to stay up. `/factory stop`
+ends it. Jobs stopped mid-step keep their stage and resume at the next `/factory run`.
 
 One session runs the factory at a time. It holds a lease
 (`factory/jobs/lease.json`), and a second session's `/factory run`, feedback or
 spec approval is refused with the name of the session that has it. If a session
 dies, its lease goes stale 20 minutes after its last sign of life and the next
-`/factory run` takes over.
+`/factory run` takes over. A T3 Code run holds the same lease, so the two never
+run at once. While its child tasks work, that lease lasts `t3_wait_hours`
+(default 4) after the coordinator's last command.
 
 With `spec_hold` on in `factory/config.json` (it is off by default), a spec
 that lists product or business decisions stops before anything is built: the
 job waits in `needs-decision`, with the decisions on its ticket. Tell the
 factory to approve the spec (`/factory approve the spec for 12`), or tell it
 what to change and the spec goes back to the spec writer. Comments on the
-ticket never approve a spec; only your words to `/factory` do.
+ticket never approve a spec; only your words to `/factory`, or
+in the T3 Code thread, do.
 
 ## What's in here
 
 ```
 .claude/
   skills/factory/SKILL.md     the orchestrator: queue, concurrency, the pipeline
+  skills/factory-t3/SKILL.md  the orchestrator for a T3 Code run
   agents/
     intake.md                 fable    worth building? at what scope? risk + surfaces
     spec-writer.md            opus     spec.md
@@ -181,6 +260,7 @@ ticket never approve a spec; only your words to `/factory` do.
     reviewer-silent-failures.md routed swallowed errors, hidden failures; medium and high risk
     reviewer-db.md            routed   schema, migrations, queries, data fixes; `db` or files jobs
     approver.md               opus     APPROVE or ESCALATE
+.agents/skills/factory-t3/    points Codex and others at the factory-t3 skill
 factory/
   config.json                 concurrency, rounds, labels, review_routing, protected paths, prices
   checks.sh                   your repo's checks (the installer fills it in)
@@ -189,11 +269,13 @@ factory/
   bin/route                   risk + surfaces → the job's reviewers and models
   bin/dashboard               serves dashboard.html on 127.0.0.1; every run starts it
   bin/update-check            is the reference newer than this install? /factory run asks first
+  bin/t3-guard                the hook that limits what intake can do in a T3 Code run
   bin/lockcheck               did an edit to the agent files touch a locked guardrail? only the eval loop runs it
   reference.json              the reference URL, branch and commit installed (the installer writes it)
   lib/tracker.py              GitHub Issues, Jira Cloud or Linear: the queue, comments, labels
   lib/codehost.py             GitHub PRs or plain git: how a job's change reaches main
   lib/workspace.py            one repo, or a workspace of several: where each job builds
+  lib/t3.py                   T3 Code runs: targets, briefs, attempts and their results
   lib/shell.py                which bash runs the checks (Git Bash on Windows, never WSL)
   lib/deliverables.py         files a job hands over instead of code: SQL scripts, data
   lib/patches.py              the diffs kept in a job's folder: what each round judged, what landed
@@ -391,7 +473,9 @@ you're billed. Each job also records its token count: the input, output and
 cache-write tokens of its agents, every model counted even when it has no
 price. Cache reads are left out of the count, though they are priced in the
 cost. The pages and `job summary` show both, as `14.4k tokens / $1.23`.
-Jobs from before the count was recorded show their cost alone.
+Jobs from before the count was recorded show their cost alone. T3 Code doesn't
+report what its agents used, so a T3 job's cost shows as `unknown`, or
+`(partial)` when Claude Code's own agents worked on it too.
 
 ### Opal Works
 
@@ -515,9 +599,11 @@ They come from a test run on a small private calculator repo, with
 
 ## Cost and safety
 
-- It opens and merges real PRs and runs on your Claude plan. Start with
+- It opens and merges real PRs and runs on your Claude plan, or in T3 Code on
+  the plan of each provider you chose. Start with
   `concurrency: 1` and read every PR until you trust it.
-- Intake runs on Fable once per issue. Depending on your plan, Fable can bill
+- Intake runs on Fable once per issue, unless `agent_models` or a T3 target says
+  otherwise. Depending on your plan, Fable can bill
   to usage credits rather than your plan's included usage.
 - Only issues labeled `factory` run. On GitHub, only people with triage or
   write access can add labels. On Jira, anyone who can edit an issue can, so
