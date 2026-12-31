@@ -314,7 +314,8 @@ section: lease, update check, `dashboard --detach`, catalog. Codex needed no app
 | Claude, when T3 replaced the session (a message with a fresh context) | stopped with the session |
 | Codex, idle, and after a message with a fresh context, which didn't end its process | still up |
 
-So the skill runs the command again whenever T3 wakes the coordinator.
+So the skill runs the command again whenever T3 wakes the coordinator. Stopped by hand while
+a reviewer worked, the dashboard was back as soon as the reviewer had finished.
 
 **Codex can do the UX and UI reviews once its own rules allow `agent-browser`.** With the rule
 in `INSTALL.md`, both ran on GPT-6.2 Sol for job 016-rho. Each opened the page at desktop and
