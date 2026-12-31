@@ -200,7 +200,8 @@
   .mark.good { color: var(--pass); } .mark.wait { color: var(--active); } .mark.stop { color: var(--changes); } .mark.you { color: var(--human); }
   .scroll { overflow-x: auto; }
   .attempts { width: 100%; font-size: 12px; }
-  .attempts td { vertical-align: top; overflow-wrap: anywhere; min-width: 9ch; }
+  .attempts td { vertical-align: top; }
+  .attempts td:last-child { overflow-wrap: anywhere; min-width: 28ch; }
   .attempts small { display: block; color: var(--muted); font-size: 11px; }
 
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
@@ -557,19 +558,18 @@ function attemptRows(job) {
 function attemptsView(job) {
   const mark = ([text, cls]) => `<span class="mark ${cls}">${esc(text)}</span>`
   const rows = attemptRows(job).map((a) => {
-    const options = Object.entries(a.options || {}).filter(([, v]) => v !== false && v !== 'default').map(([k, v]) => `${k} ${v}`).join(', ')
+    const options = Object.entries(a.options || {}).filter(([, v]) => v !== false && !['default', 'standard'].includes(v)).map(([k, v]) => `${k} ${v}`).join(', ')
     const known = a.state !== undefined
     return `<tr><td>${esc(a.agent)}<small>${a.round ? `round ${esc(a.round)}` : 'before round 1'}${a.n ? ` · try ${esc(a.n)}` : ''}</small></td>`
       + `<td>${esc(a.provider ?? 'unknown')}</td><td>${esc(a.asked ?? 'unknown')}${options ? `<small>${esc(options)}</small>` : ''}</td>`
       + `<td>${known ? `${a.ran ? esc(a.ran) : ''}${mark(MODEL_CHECK[a.check])}` : '<small>not recorded</small>'}</td>`
-      + `<td>${known ? mark(ATTEMPT_STATE[a.state] || [a.state, '']) : '<small>not recorded</small>'}${a.why ? `<small>${esc(a.why)}</small>` : ''}</td>`
-      + `<td>${known ? '<small>not reported</small>' : '<small>in the job\'s total</small>'}</td></tr>`
+      + `<td>${known ? mark(ATTEMPT_STATE[a.state] || [a.state, '']) : '<small>not recorded</small>'}${a.why ? `<small>${esc(a.why)}</small>` : ''}</td></tr>`
   })
   const cover = job.usage_coverage
     ? `<p class="note">T3 Code doesn’t report what its agents used, so ${esc(job.usage_coverage.unmeasured_attempts)} of these are in no figure on this board. `
       + `The job’s cost is ${job.usage_coverage.status === 'partial' ? 'only what Claude Code’s own agents used' : 'unknown, not zero'}.</p>` : ''
   return `<h1>Attempts</h1>${cover}<div class="scroll"><table class="attempts"><thead><tr><th>Agent</th><th>Provider</th><th>Model asked for</th>`
-    + `<th>Model that ran</th><th>Outcome</th><th>Usage</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+    + `<th>Model that ran</th><th>Outcome</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
 }
 
 // The example jobs keep their issue and PR numbers but have no URLs.

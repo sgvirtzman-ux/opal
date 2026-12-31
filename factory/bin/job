@@ -4700,7 +4700,7 @@ def attempts_note(job):
     unverified = sum(a["state"] == "completed" and a["model_check"] == "unverified" for a in tries)
     if unverified:
         parts.append(f"{unverified} with no reported model")
-    return f"T3: {len(tries)} attempts: " + "; ".join(parts)
+    return f"T3: {len(tries)} attempt{'s' if len(tries) != 1 else ''}: " + "; ".join(parts)
 
 
 def cmd_summary(args):
