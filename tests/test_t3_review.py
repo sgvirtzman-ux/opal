@@ -135,6 +135,10 @@ named = set(re.findall(r"`job (t3 [a-z]+|lease [a-z]+)", skill))
 check("every command the skill names exists", named and all(f"job {n}" in usage for n in named), named)
 check("the skill rules out Claude Code's own agents, polling and stand-ins", all(w in skill for w in (
     "don't use Claude Code's Agent tool", "Never poll", "Never try another model or provider", "never\ndo a role's work yourself")))
+check("a run checks for an update and starts a dashboard that outlives the session, and a setup check does neither",
+      "check for an\n   update** in `.claude/skills/factory/SKILL.md`" in skill and "`factory/bin/dashboard --detach`" in skill
+      and "without\nits steps 3 and 4" in skill
+      and "**Before step 0: check for an update.**" in (REPO / ".claude/skills/factory/SKILL.md").read_text(encoding="utf-8"))
 check("sessions that look in .agents/skills find it too", "name: factory-t3" in stub and ".claude/skills/factory-t3/SKILL.md" in stub)
 install = (REPO / "INSTALL.md").read_text(encoding="utf-8")
 check("an install copies both, and the new scripts", all(f"\n{p}\n" in install for p in (
