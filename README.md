@@ -2,6 +2,14 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/opal-logo-on-dark.svg">
   <img src="docs/assets/opal-logo-on-light.svg" alt="Opal" height="64">
 </picture>
+&emsp;&emsp;
+<picture>
+  <img src="https://png.pngtree.com/png-vector/20190605/ourmid/pngtree-heart-icon-png-image_1486517.png" alt="loves" height="48" style="vertical-align: top; padding-top: 8px;">
+</picture>
+&emsp;&emsp;
+<picture>
+  <img src="https://github.com/pingdotgg/t3code/raw/main/assets/prod/t3-black-web-icon-192x192.png" alt="T3" height="64">
+</picture>
 
 # Software Factory for Claude Code
 
