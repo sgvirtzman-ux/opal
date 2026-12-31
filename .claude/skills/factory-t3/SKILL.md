@@ -114,8 +114,8 @@ child.
 
 **Wait.** When everything left is `WAIT`, end your turn with one line saying
 who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
-wait on a child. `bind` started a small process that keeps your lease while
-your turn is over, and it ends by itself.
+wait on a child, and start nothing to keep the lease: it stays yours for some
+hours while your children work.
 
 **A child ended.** Its message to you is not its result, and `completed` only
 means it stopped. Call `task_status` with its task id and pass the result to

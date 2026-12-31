@@ -502,7 +502,8 @@ from T3 being a separate system that can lose, delay or repeat a message:
   guard's log.
 - The lease belongs to the T3 thread. A child has a thread of its own, so it
   can't renew or take the lease. A coordinator's turn ends while its children
-  work, so a small process keeps the lease fresh for a limited time.
+  work, and T3 then closes its session with every process in it. So no process
+  keeps the lease: open attempts do, for `t3_wait_hours` after its last command.
 
 A role that can't run is an error, never a reason to use another model or to
 leave a reviewer out.

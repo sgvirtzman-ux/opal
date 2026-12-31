@@ -16,7 +16,6 @@ def cfg(c):
     c["agent_models"]["builder"] = {"t3": "sol-deep"}
     c["max_rounds"] = 3; c["checks_lock_timeout_minutes"] = 0.01; c["t3_max_tasks"] = 30
 f = T3Factory("t3-builder", range(1, 30), cfg)
-f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.3"
 (f.repo / "factory/checks.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\ntest ! -e broken.txt\n", encoding="utf-8")
 f.git("commit", "-qam", "checks"); f.git("push", "-q", "origin", "main")
 said = lambda r: (r.returncode, r.stdout, r.stderr)
@@ -230,8 +229,8 @@ i.write("intake.md", "DECISION: ACCEPT\nRISK: low\nSURFACES: none\nRESCOPED: no\
 check("intake to spec", do(j) == ["DISPATCH spec-writer"], next_(j))
 s = Go(j, "spec-writer"); s.write("spec.md", "# A change\n"); s.update()
 check("spec to build", do(j) == ["DISPATCH builder"])
-b = Go(j, "builder"); lease = json.loads(f.lease.read_text()); lease["heartbeat"] = lease["active"] = lease["started"] = "2026-01-01T00:00:00Z"
-lease["beat"] = {"token": "gone", "t": "2026-01-01T00:00:00Z"}; f.lease.write_text(json.dumps(lease))  # the coordinator died mid-build
+b = Go(j, "builder"); lease = json.loads(f.lease.read_text()); lease["heartbeat"] = lease["started"] = "2026-01-01T00:00:00Z"
+f.lease.write_text(json.dumps(lease))  # the coordinator died mid-build
 f.start(OTHER)
 check("another coordinator waits for the build it finds", next_(j, OTHER) == [f"WAIT builder: launched (attempt {b.id})"])
 r = b.build({"a.txt": None}); check("the first one can't settle it", r.returncode == 1 and state(j, b) == "launched", said(r))

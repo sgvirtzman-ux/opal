@@ -14,7 +14,6 @@ calls.write_text("", encoding="utf-8")
 BASE = 47100
 f = T3Factory("t3-browser", range(1, 20), lambda c: c.update(ports={"base": BASE, "step": 10}, t3_max_tasks=30))
 f.env["PATH"] = f"{tools}{os.pathsep}{f.env['PATH']}"
-f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.5"
 said = lambda r: (r.returncode, r.stdout, r.stderr)
 servers = []
 

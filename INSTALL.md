@@ -1113,7 +1113,7 @@ doesn't drain the queue by itself:
 | `HELD ...` | A child ran on another model, or changed something its role may not. Look at it, then `job t3 discard` |
 | `WAIT ...: waiting-approval` | Answer it in the child's thread in T3 Code |
 | `may have started` | The coordinator died between two steps. The message says how to find out |
-| `session t3:... holds the factory's lease` | Another thread runs the factory. Its lease goes stale 20 minutes after its heartbeat ends |
+| `session t3:... holds the factory's lease` | Another thread runs the factory. Its lease goes stale 20 minutes after its last command, or `t3_wait_hours` after it while its children work |
 
 A T3 job's cost shows as `unknown`, or `(partial)` when Claude Code's own agents
 worked on it too: T3 doesn't report what its agents used.

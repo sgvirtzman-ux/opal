@@ -11,7 +11,6 @@ from t3_support import COORD, OTHER, CATALOG, T3Factory, attempt, dispatch, laun
 
 check = Checks()
 f = T3Factory("t3-intake", range(1, 40))
-f.env["FACTORY_TEST_BEAT_SECONDS"] = "0.3"
 said = lambda r: (r.returncode, r.stdout, r.stderr)
 state = lambda jid, c: attempt(f, jid, c)["state"]
 (f.repo / "secrets.env").write_text("INERT=1\n", encoding="utf-8"); (f.repo / ".env").write_text("INERT=1\n", encoding="utf-8")
