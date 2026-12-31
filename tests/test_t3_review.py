@@ -49,10 +49,7 @@ c = launch(f, j, "reviewer-code")
 check("and is waited for", next_(j) == [f"WAIT reviewer-code: launched (attempt {c.id})"], next_(j))
 verdict(j, c, "code", "CHANGES")
 check("CHANGES sends the job back to build", run(j) == f"RUN factory/bin/job advance {j} build" and f.state(j)["round"] == 2)
-stop = next_(j)
-check("where it stops: the builder doesn't run through T3 yet", len(stop) == 1 and stop[0].startswith("STOP ") and "builder" in stop[0] and "--native" in stop[0], stop)
-r = f.act(COORD, "t3", "dispatch", j, "builder")
-check("nor can it be dispatched", r.returncode == 1 and "Nothing was started" in r.stderr and len(f.state(j)["attempts"]) == 1, said(r))
+check("where the builder is next", next_(j) == ["DISPATCH builder"], next_(j))
 
 # ---- A parallel round, one of them waiting for the user ---------------------------------
 j = gated(f, "2", "high", "security, db")

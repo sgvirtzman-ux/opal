@@ -67,7 +67,10 @@ line, then run it again until it prints only `WAIT`, `HELD`, `STOP` or `DONE`.
   names. It prints a T3 tool and its arguments, as `dispatch` does: call the
   tool with exactly those, and pass the result to `job t3 bind`.
 - `RUN <command>`: run it. If it fails, tell the user its message and stop
-  this job, unless the message itself says what to run next.
+  this job, unless the message itself says what to run next. The gate is
+  different: `GATE: FAIL` is a result, so run `next` again. After `GATE: BUSY`
+  run the gate once more; if it is busy again, stop this job. With no `GATE:`
+  line, it couldn't run: stop this job and give the user the error.
 - `WAIT <agent>`: its child is working or waits for the user. Leave it alone.
 - `HELD <agent>`: its result can't be trusted. Tell the user why, in the
   script's words, and stop this job. Only the user decides on
@@ -82,6 +85,17 @@ the tool's result to `job t3 bind <job> <attempt>`, where the attempt is the
 tool refuses the call, nothing started: run
 `job t3 cancel <job> <attempt> --not-launched`, tell the user the tool's
 message, and stop this job. Never try another model or provider instead.
+
+**The builder's next round** goes to the thread it worked in: `dispatch` then
+prints `t3_thread_send` instead of `delegate_task`. If T3 refuses that call
+because the thread is gone, run
+`job t3 cancel <job> <attempt> --not-launched`, then
+`job t3 dispatch <job> builder --fresh`. Do that for no other reason.
+
+**A builder that couldn't push or commit** is `blocked`, with what refused it.
+Its work is still in the job's worktree. Never commit or push it yourself, and
+never clean it up. When the user has put it right, start the builder again:
+its brief says what is there already.
 
 **Intake runs in two turns**, because it reads tickets anyone may have written.
 `dispatch` starts it with a check of its limits and nothing about the job. When
@@ -141,9 +155,9 @@ released it.
 
 When the user asks for a T3 review of a job that is in `review`, or in `gate`
 with its build done: do **Start**, then **Moving a job** for that job only.
-Stop when `next` prints `STOP` or `DONE`. Report each reviewer's verdict with
-the model that ran it, and the job's stage. A `STOP` that says the next role
-can't run through T3 yet is the expected end of a review, not a problem.
+Stop when `next` prints `STOP`, `DONE` or an agent that isn't a reviewer. Report each reviewer's verdict with
+the model that ran it, and the job's stage. Move the job on once after the last
+verdict, and stop there: start no builder and no approver.
 
 ## Stopping
 

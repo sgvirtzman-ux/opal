@@ -74,7 +74,7 @@ c2 = launch(f, s1, "spec-writer")
 check("with the operator's words and the spec they saw", "feedback-1.md" in brief(s1, c2) and "spec-1.md" in brief(s1, c2) and "sent the spec back" in brief(s1, c2))
 end(s1, c2, "spec.md", "# Add dark mode\n\n## Decisions needed\n1. Navy it is; on phones too?\n")
 do(s1); r = f.act(COORD, "approve-spec", s1)
-check("approved, it goes to build, where the run stops", f.state(s1)["stage"] == "build" and next_(s1)[0].startswith("STOP ") and "builder" in next_(s1)[0], (said(r), next_(s1)))
+check("approved, it goes to build", f.state(s1)["stage"] == "build" and next_(s1) == ["DISPATCH builder"], (said(r), next_(s1)))
 check("both attempts are kept", [a["state"] for a in f.state(s1)["attempts"]] == ["completed", "completed"])
 
 s2 = to_spec("3")

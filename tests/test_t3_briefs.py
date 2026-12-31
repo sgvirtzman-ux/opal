@@ -45,6 +45,8 @@ b = brief("builder")
 check("the builder is told to run the gate itself: no hook does", all(w in b for w in (
     "no stop hook", "gate <job-id> --try", "in the foreground", "`GATE: FAIL`, fix", "`GATE: BUSY`, run it again", "no `GATE:` line")))
 check("the builder may commit; a reviewer may not", "Make no commits" not in b and "Make no commits" in brief("reviewer-db"))
+check("a refused command may be asked for once, the way the session has, and a no is a no", all(w in b for w in (
+    "ask once, for exactly that command", "When the answer is no", "don't look for another way")) and "ask once" not in brief("intake"))
 check("the builder checks its push without pushing", "git push --dry-run" in b and '"git push": true' in b)
 b = brief("reviewer-ui")
 check("a browser role gets its own session and port, and never passes blind",

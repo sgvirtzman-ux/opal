@@ -68,3 +68,20 @@ Opal doesn't take the hook's word, or the child's:
 
 A provider whose sessions don't run Claude Code's project hooks fails step 2.
 Give intake a target that does.
+
+## The builder
+
+The builder commits and pushes to the job's branch. Its first act is
+`git push --dry-run`, so a session that can't push stops before it has done any
+work.
+
+- **Next rounds** go to the thread that built the job, when it stopped by itself, on
+  the same target, and this coordinator started it. Otherwise a new builder starts,
+  with the spec, the commit, the build notes, and what the gate, the reviews or the
+  operator said.
+- **A refused commit or push** leaves the work in the job's worktree and the attempt
+  `blocked`. The next builder is told which commits are there and which aren't on
+  origin. When origin has commits the worktree doesn't, nothing starts until a person
+  has looked.
+- **Codex** closes the network and git's own folder in `auto`. Its builder asks for
+  approval for each command that needs them.

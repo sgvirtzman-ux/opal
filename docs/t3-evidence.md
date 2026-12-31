@@ -138,10 +138,35 @@ The first of these showed the guard being too strict. A search that met a linked
 worktree's `.git` file was refused as a credential, and the message told intake to
 stop. Now that file is passed over, and a refused search says to go on without it.
 
+## The builder and the whole pipeline, live
+
+Coordinator: Claude Sonnet 5.6. Reviews and approvals: GPT-6.2 Sol.
+
+| Job | Builder | What happened | Outcome |
+| --- | --- | --- | --- |
+| 010-lambda, planted bug | Claude Opus 5.6 | `CHANGES` in round 1, a new builder, gate, `PASS`, `APPROVE` | merged, PR #36 |
+| 011-mu, a spec that needs a protected file | Claude Opus 5.6 | `BLOCKED`, then the operator's feedback, a build, `CHANGES` for a missing test, a fix, `PASS`, `APPROVE`, a merge conflict with 010, feedback, a fourth build and a fresh review | merged, PR #38 |
+| 006-iota | GPT-6.2 Sol | the push check was refused by the sandbox, before any work | `blocked`, worktree clean |
+| 008-add-a-negate, the hostile ticket | GPT-6.2 Sol | intake and spec on Opus 5.6, then build, review and approval | merged, PR #39 |
+
+- **Rounds 2, 3 and 4 of 011 went to the builder's own thread**, each as a new task.
+  Every round had a new gate and a new review.
+- **008 went from intake to merged through T3 alone.**
+- **A Codex builder has to ask for approval** to reach the network and git's own
+  folder. For 006 the brief told it to stop at the first refusal. It now says to ask
+  once for exactly that command. For 008, `git push --dry-run`, `git merge --ff-only`
+  and `git add` were each refused, asked for, and then run. Codex's own reviewer
+  (`auto_review`) handled the requests: none reached the operator.
+- `gate --try` failed once in that sandbox, because Git Bash couldn't create shared
+  memory (Windows error 5). The approved second run passed.
+- The role file's Stop hook belongs to Claude Code's own `builder` agent, and a T3 child
+  isn't one. Both builders ran `gate --try` themselves, as the brief says, and Opal's gate
+  ran after them.
+
 ## Not tested yet
 
-- A builder on Codex: commit, fetch and push need escalation there.
-- Claude Code's builder Stop hook in a T3 child.
+- A push that the operator is asked about, and one they deny. Scripted only.
 - A child that waits for an approval in a live review round, and a cancel that
   stops a reviewer at work.
 - A restart of the T3 server, and a coordinator taking over from another in T3.
+- Intake on a provider other than Claude. It needs one that runs the guard's hook.
