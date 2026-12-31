@@ -1,10 +1,10 @@
 """The queue in a T3 run: what `job queue` offers a T3 coordinator while its children work, that following a `resume`
 line for a job at work starts nothing, the limits on jobs (`concurrency`) and tasks (`t3_max_tasks`), a freed slot, an
-author's reply, and `--park` beside a working child. GitHub issues (fake `gh`), git mode."""
-import json, os, re, subprocess, sys
+author's reply, `--park` beside a working child, and `job watch` as the thread that holds the lease. GitHub issues (fake `gh`), git mode."""
+import json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import REPO, Checks
-from t3_support import COORD, T3Factory, attempt, dispatch, launch, write_output
+from t3_support import COORD, OTHER, T3Factory, attempt, dispatch, launch, write_output
 
 check = Checks()
 f = T3Factory("t3-queue", range(1, 5), lambda c: c.update(concurrency=2, t3_max_tasks=2))
@@ -102,12 +102,45 @@ check("an answered question comes back as resume, in needs-info", ("resume", sec
 r = f.act(COORD, "advance", j2, "intake")
 check("and goes on at intake", r.returncode == 0 and next_(j2) == ["DISPATCH intake"], (said(r), next_(j2)))
 
+# ---- Watch mode: `job watch` as the thread that holds a T3 lease --------------------------------------------
+# A Claude coordinator has both ids, and the lease is its thread's.
+f.act(COORD, "lease", "release", claude="s1")
+r = f.act(COORD, "lease", "take", "--watch", "--t3", claude="s1")
+check("a T3 run can watch", r.returncode == 0 and "watch=on" in r.stdout, said(r))
+r = f.act(COORD, "lease", "watcher", "task-1", claude="s1")
+lease = json.loads(f.lease.read_text(encoding="utf-8"))
+check("its watcher is on the lease", (lease["holder"], lease["watch"], lease["watcher"], lease["execution"]) == (f"t3:{COORD}", True, "task-1", "t3"), lease)
+f.set_config(lambda c: c.update(concurrency=20, queue_idle_watch_max_seconds=3))
+watch = lambda *a: f.act(COORD, "watch", "--idle", *a, claude="s1", FACTORY_TEST_POLL_SECONDS="0.2")
+r = watch()
+check("it ends with the tickets that can start", r.returncode == 0 and f"new\t{fourth}\t" in r.stdout, said(r))
+lease = json.loads(f.lease.read_text(encoding="utf-8")); lease["heartbeat"] = lease["started"]= "2026-01-01T00:00:00Z"
+f.lease.write_text(json.dumps(lease), encoding="utf-8")
+r = watch("--ignore", fourth)
+check("with nothing else to start it goes idle, and has kept the lease fresh",
+      r.returncode == 0 and r.stdout.strip() == "WATCH: IDLE" and json.loads(f.lease.read_text(encoding="utf-8"))["heartbeat"] > "2026-01-02", said(r))
+f.set_config(lambda c: c.update(queue_idle_watch_max_seconds=30))
+w = subprocess.Popen([str(f.repo / "factory/bin/job"), "watch", "--idle", "--ignore", fourth], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                     env=dict(f.env, T3CODE_THREAD_ID=COORD, CLAUDE_CODE_SESSION_ID="s1", FACTORY_TEST_POLL_SECONDS="0.2"))
+time.sleep(1.5)
+lease = json.loads(f.lease.read_text(encoding="utf-8")); f.lease.write_text(json.dumps(dict(lease, holder=f"t3:{OTHER}")), encoding="utf-8")
+out, err = w.communicate(timeout=30)
+check("it exits 3 once another thread has the lease", w.returncode == 3 and OTHER in err, (w.returncode, out, err))
+f.lease.write_text(json.dumps(lease), encoding="utf-8")
+r = f.act(COORD, "lease", "take", "--no-watch", "--t3", claude="s1")
+check("and the thread can stop watching and keep its run", "watch=off" in r.stdout and json.loads(f.lease.read_text(encoding="utf-8"))["execution"] == "t3", said(r))
+
 # ---- The skill ------------------------------------------------------------------------------------------
 skill = (REPO / ".claude/skills/factory-t3/SKILL.md").read_text(encoding="utf-8")
 part = skill.split("## Working through the queue")[1].split("\n## ")[0]
 check("the skill names the queue commands, every action and the end of a run",
       all(w in part for w in ("job queue --park", "job queue --startable", "`new`", "`resume`", "`hold`", "`wait`", "`skip`", "`moved`", "**Stopping**")))
-check("it starts no more tickets once intake is blocked, and says there is no watch mode",
-      "start no more `new` lines" in part and "There is no watch mode" in part)
+check("it starts no more tickets once intake is blocked", "start no more `new` lines" in part)
+watching = skill.split("\n## Watch mode\n")[1].split("\n## ")[0]
+check("watch mode names the watcher's commands, each way it ends, and how to stop it",
+      all(w in watching for w in ("`job watch --idle`", "`job lease watcher <task-id>`", "`t3_background_wait`", "`WATCH: IDLE`", "Exit 3",
+                                  "**Stop watching**", "`job lease take --no-watch --t3`")))
+most = json.loads((REPO / "factory/config.json").read_text(encoding="utf-8")).get("queue_idle_watch_max_seconds", 6600)
+check("its timeout outlasts the watcher", f"{(most + 600) * 1000}" in watching)
 check("named issues don't open the queue", re.search(r"run only those, and don't read\s+the queue", skill))
 check.finish()
