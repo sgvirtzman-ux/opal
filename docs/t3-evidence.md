@@ -28,9 +28,9 @@ selected, and what isn't here is untested.
 | Coordinator | Worker | Roles accepted | Didn't work |
 | --- | --- | --- | --- |
 | Claude Sonnet 5.6 | Claude Opus 5.6 | intake 3, spec 3, builder 7, UX 2, UI 2 | intake without the guard's hook: `blocked`, as intended |
-| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 12, silent-failures 3, security 2, db 2, builder 1, approver 7 | UX (2): `agent-browser` can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
+| Claude Sonnet 5.6 | Codex GPT-6.2 Sol | code 13, silent-failures 3, security 2, db 2, UX 1, UI 1, builder 1, approver 7 | UX (2), before Codex's rules allowed `agent-browser`: it can't write its session lock. Builder (1): no network, until its brief let it ask for approval |
 | Codex GPT-6.1 Terra | Claude Opus 5.6 | spec 1 | intake: that project had no hook |
-| Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 1, approver 1 | `job merge` by the coordinator: no network |
+| Codex GPT-6.1 Terra | Codex GPT-6.2 Sol | code 2, silent-failures 2, approver 1 | `job merge` by the coordinator: no network |
 
 Tools and skills each side had:
 
@@ -39,12 +39,12 @@ Tools and skills each side had:
 | Git: read | yes | yes |
 | Git: commit and push | yes | after approval, by Codex's own reviewer |
 | `gate --try` | yes | yes. One run failed in the sandbox and passed after approval |
-| `agent-browser` and a local server | yes | no |
+| `agent-browser` and a local server | yes | with a rule in Codex's settings: see "The dashboard, and page reviews on Codex" |
 | T3's MCP tools | yes | yes |
 | Project skills | `.claude/skills` | `.agents/skills` |
 | Intake's guard | yes, with the hook | not available: the hook is Claude Code's |
 
-Known incompatibilities: UI, UX and intake on Codex, and a Codex coordinator for any step
+Known incompatibilities: intake on Codex, UI and UX on Codex without that rule, and a Codex coordinator for any step
 that needs GitHub. Not tried: other providers, other models in these roles, runtime modes
 `approval-required`, `auto-accept-edits` and `full-access` for a whole run, macOS and Linux
 for live runs, Jira and Linear, workspaces of several repos, and jobs that deliver files.
@@ -134,7 +134,8 @@ What these runs showed beyond the scripted tests:
 - **Codex can't run `agent-browser` in `auto`.** The tool keeps its session locks
   in the home folder, which the sandbox can't write to:
   `Failed to open session lock ... Access is denied. (os error 5)`. Give the UI and
-  UX lenses a Claude target, or open that folder in Codex's own settings.
+  UX lenses a Claude target, or allow the tool in Codex's rules: see "The dashboard, and
+  page reviews on Codex".
 - **A Codex coordinator has no network in `auto`.** Reviews and specs work, with a
   warning that the ticket couldn't be checked. `job merge` stopped in `merging` with
   nothing merged. Run again from a shell with network, it merged PR #25.
@@ -301,6 +302,26 @@ roles were refused by the check. The config was put back afterwards.
 `python3 tests/run_all.py 0ef6575`, as documented, in WSL at `80310c4`, against `main`:
 all 37 suites passed, 2268 checks, in 13 minutes. Only this file changed after that commit.
 No existing suite and no regression baseline was changed; the T3 suites are new.
+
+## The dashboard, and page reviews on Codex, live
+
+A Claude Sonnet 5.6 and a Codex GPT-6.1 Terra coordinator each followed the skill's Start
+section: lease, update check, `dashboard --detach`, catalog. Codex needed no approval for it.
+
+| Dashboard started by | Seen |
+| --- | --- |
+| Claude, idle | up for as long as it was watched |
+| Claude, when T3 replaced the session (a message with a fresh context) | stopped with the session |
+| Codex, idle, and after a message with a fresh context, which didn't end its process | still up |
+
+So the skill runs the command again whenever T3 wakes the coordinator.
+
+**Codex can do the UX and UI reviews once its own rules allow `agent-browser`.** With the rule
+in `INSTALL.md`, both ran on GPT-6.2 Sol for job 016-rho. Each opened the page at desktop and
+phone width, said which page it looked at, and closed its browser and server. Both said
+`CHANGES`, for a section that was on the page twice. Codex's sandbox still refused some browser
+commands at first. Codex's own reviewer (`auto_review`) approved them, and none reached the
+operator. Without the rule, the reviews were `blocked`: see above.
 
 ## Not tested yet
 

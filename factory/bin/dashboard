@@ -22,10 +22,11 @@ If another project's dashboard answers there, it names that project's folder
 and exits 1.
 
 --detach starts the server as a process of its own, prints its address and
-exits. The server outlives the session that started it, and stops by itself
-after 12 hours without a request. The factory-t3 skill starts it this way: T3
-Code ends an idle coordinator's session, and every process in it, while its
-children work.
+exits. The server isn't tied to that command, and stops by itself after 12
+hours without a request. The factory-t3 skill starts it this way, since not
+every provider can keep a command running in the background. T3 Code still
+ends it when it ends the coordinator's session, so the skill runs this again
+each time it is woken.
 """
 
 import functools
@@ -89,7 +90,7 @@ def detach(port, url):
                "stderr": subprocess.DEVNULL}
     if sys.platform == "win32":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        try:  # out of the session's job object too, which would end it with the session
+        try:  # out of the shell's job object too, which can end it with the shell
             child = subprocess.Popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
         except PermissionError:  # the job object doesn't allow that
             child = subprocess.Popen(command, creationflags=flags, **options)

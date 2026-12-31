@@ -351,8 +351,8 @@ the matching name to the script's `ValidateSet`.
 
 A run starts it for you and prints the address, normally
 <http://127.0.0.1:8000/dashboard.html>. A run through T3 Code starts it with
-`--detach`, so it stays up while T3 pauses the coordinator, and stops after 12
-hours without a visitor. To start it yourself:
+`--detach`: it stops after 12 hours without a visitor, or when T3 ends the
+coordinator's session, and the run starts it again. To start it yourself:
 
 ```bash
 factory/bin/dashboard

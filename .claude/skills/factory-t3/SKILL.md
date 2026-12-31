@@ -37,9 +37,9 @@ a T3 run, don't use Claude Code's Agent tool, `SendMessage`, `job spawned`,
    than a lease lasts.
 4. Start the dashboard: `factory/bin/dashboard --detach`. It prints its URL, or
    says it's already running: tell the user the URL once. If it fails, or
-   your session's sandbox refuses it, pass on the message and carry on: the
-   factory doesn't need the dashboard. Never start it without `--detach`: T3
-   would end it with your session while children work.
+   your session's sandbox refuses it, pass on the message, tell the user they
+   can run `factory/bin/dashboard` in a terminal, and carry on: the factory
+   doesn't need the dashboard.
 5. Call the T3 tool `orchestrator_capabilities`. Pass its result on stdin to
    `job t3 catalog`. When it asks for a search, call the
    tool again with that `search`, and pass that result to
@@ -127,6 +127,10 @@ who is working. T3 wakes you when a child ends. Never poll, sleep, watch or
 wait on a child, and start nothing to keep the lease: it stays yours for some
 hours while your children work.
 
+**When T3 wakes you**, run `factory/bin/dashboard --detach` again, and say
+nothing about it: T3 can end your session while children work, and the
+dashboard with it. Skip this if it failed at the start.
+
 **A child ended.** Its message to you is not its result, and `completed` only
 means it stopped. Call `task_status` with its task id and pass the result to
 `job t3 update <job> <attempt>`. The script checks what the child did and
@@ -185,7 +189,7 @@ When the user says stop, or you can't go on:
    counts as stopped only when the script prints `cancelled`. A child that had
    finished first is `cancelled` too, and its result isn't used: say so.
 2. `job summary <jobs>` for the jobs this run touched, and `job lease release`,
-   always last. The dashboard stays up. Tell the user what was cancelled and what
+   always last. Leave the dashboard running. Tell the user what was cancelled and what
    stage each job is in.
 
 When a run ends by itself, at `STOP`, `HELD` or `DONE` for every job, print
