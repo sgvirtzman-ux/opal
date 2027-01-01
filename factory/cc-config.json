@@ -1,0 +1,18 @@
+{
+  "model_targets": {
+    "opus":   { "providerInstanceId": "claudeCode", "model": "opus" },
+    "sonnet": { "providerInstanceId": "claudeCode", "model": "sonnet" }
+  },
+  "agent_models": {},
+  "review_routing": {
+    "low":    { "code": "sonnet" },
+    "medium": { "code": "sonnet", "silent-failures": "sonnet" },
+    "high":   { "code": "opus", "silent-failures": "sonnet" }
+  },
+  "surface_reviewers": {
+    "ui": { "ux": "sonnet", "ui": "sonnet" },
+    "security": { "security": "opus" },
+    "db": { "db": "opus" }
+  },
+  "advisory_reviewers": ["silent-failures", "db"]
+}

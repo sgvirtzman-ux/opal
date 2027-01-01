@@ -1,6 +1,6 @@
 ---
 name: factory-t3
-description: Run the software factory's agents as T3 Code child tasks, each on the provider and model config.json gives its role. Use in a T3 Code thread when the user asks for factory-t3, a T3 factory run (the whole queue or the issues they name), or a T3 review of a job. Not for a plain /factory run on Claude Code's own agents.
+description: Run the software factory's agents as T3 Code child tasks, each on the provider and model t3-config.json gives its role. Use in a T3 Code thread when the user asks for factory-t3, a T3 factory run (the whole queue or the issues they name), or a T3 review of a job. Not for a plain /factory run on Claude Code's own agents.
 ---
 
 # Factory through T3 Code
@@ -13,7 +13,7 @@ refuses, its message says why and what to do. Never work around it, and never
 do a role's work yourself because its child couldn't.
 
 It doesn't matter which provider or model you run on. Each role's comes from
-`config.json`, never from you: don't change a target, a model or an option
+`factory/t3-config.json`, never from you: don't change a target, a model or an option
 that a script printed.
 
 In every command below, `job` is `factory/bin/job`. On Windows, start scripts
@@ -57,8 +57,8 @@ folder and redirect the file. Copy every value exactly as the tool gave it,
 `null` included, and never fill in one yourself. You need only copy:
 
 - from `orchestrator_capabilities`: `features`, `inheritedProviderInstanceId`,
-  `runtimeMode`, and in `providers` the ones `t3_targets` in
-  `factory/config.json` names, each with all of its fields but only the models the targets name
+  `runtimeMode`, and in `providers` the ones `model_targets` in
+  `factory/t3-config.json` names, each with all of its fields but only the models the targets name
 - from `delegate_task`: `taskId`, `childThreadId`, `status`,
   `providerInstanceId`, `model`
 - from `t3_thread_send`: `taskId`, `threadId`, `status`
@@ -153,8 +153,15 @@ another.
 once more. After `blocked` it prints `STOP` with what was missing: tell the
 user, let the job's other agents finish, and start the blocked one again only
 when they say it is put right. A job keeps the targets it began with. When the
-user has changed `config.json` and wants this job to use the new target, run
+user has changed `t3-config.json` and wants this job to use the new target, run
 `job t3 retarget <job> <agent>`. Never do that on your own.
+
+**A job a native run routed.** `next` prints `STOP <job> was routed by a native
+run`: the job has the reviewers `cc-config.json` gave it, and belongs to a run
+on Claude Code's own agents. Tell the user, and carry on with the other jobs.
+Run `factory/bin/route <job>` for it only when the user asks to move it to
+this run, never on your own: it replaces the job's reviewers with the ones
+`t3-config.json` gives, and the builder then starts as a new child.
 
 ## Working through the queue
 

@@ -102,7 +102,7 @@ Stop and tell the user if any of these fail:
   to the repo and manage its labels. In git mode with Jira or Linear, `gh`
   isn't needed.
 - `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
-  If `config.json` sets an `effort` for any agent, it must be 2.1.329 or
+  If `cc-config.json` sets an `effort` for any target, it must be 2.1.329 or
   later: older versions can ignore the effort a named agent is spawned with.
 - Python 3.10 or later is on PATH as `python3`, `python` or `py` (Windows
   usually has only the last two). The scripts use only the standard library
@@ -204,6 +204,7 @@ Copy these files to the same paths in the project, unchanged:
 .claude/agents/reviewer-db.md
 .claude/agents/approver.md
 factory/config.json
+factory/cc-config.json
 factory/checks.sh
 factory/bin/job
 factory/bin/gate
@@ -349,7 +350,7 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   `{slug}` (the title's first words): for example `dev_{issue}_{slug}` gives
   `dev_PROJ-12_add-dark-mode-toggle`. Include `{id}` or `{issue}` so each job
   gets its own branch.
-- `protected_paths`: keep the two factory entries, add
+- `protected_paths`: keep the factory's own entries, add
   `factory/reference.json` (the update check at the start of `/factory run`
   trusts the URL in it, so no job may change it), and don't add the project's
   tests. Features legitimately change existing tests (a new required field
@@ -662,32 +663,13 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   reviews or tests the factory's work: QA's comments are usually why a ticket
   was reopened. Leave it out to take only the author's and the operator's
   comments.
-- Leave `concurrency`, `max_rounds`, `review_routing`, `surface_reviewers`,
-  `deliverable_surfaces`, `advisory_reviewers`, `release_splits_at_handoff`
+- Leave `concurrency`, `max_rounds`, `deliverable_surfaces`,
+  `release_splits_at_handoff`
   and `prices_usd_per_mtok` as they are unless the user asks. `release_splits_at_handoff` (workspace, git mode) lists the risk
   levels whose split-off tickets join the queue once the job's branch is ready
   for a PR, instead of waiting for it to merge; `[]` makes every one wait for
   the merge.
-- `agent_models` (optional; left out by default): the model for `intake`,
-  `spec-writer`, `builder` and `approver`, with model names like
-  `review_routing`'s (`"fable"`, `"opus"`, `"sonnet"`). An agent it doesn't list
-  uses its frontmatter model. A reviewer key is ignored with a warning
-  (reviewers' models come from `review_routing` and `surface_reviewers`), and a
-  value that isn't a non-empty string is an error. For example:
-  `"agent_models": { "intake": "fable", "builder": "opus", "spec-writer": "opus" }`.
-  Add it only when the user asks for a different model for one of these
-  agents.
-- **Effort** (optional; set nowhere by default): an entry in `agent_models`,
-  `review_routing` or `surface_reviewers` can be an object instead of a model
-  name, `{"model": ..., "effort": ...}`, to set the reasoning effort the agent
-  runs at as well. `effort` is one of `low`, `medium`, `high`, `xhigh` and
-  `max`; leaving it out keeps Claude Code's default for the model. In
-  `agent_models`, `model` is optional (`{"effort": "high"}` keeps the
-  frontmatter model); in `review_routing` and `surface_reviewers` it is
-  required. Both forms can be mixed, and a bad entry is an error. For example:
-  `"agent_models": { "builder": { "model": "opus", "effort": "xhigh" }, "intake": { "effort": "high" } }`
-  and `"high": { "code": { "model": "opus", "effort": "high" }, "silent-failures": "sonnet" }`
-  in `review_routing`. Set it only when the user asks for an effort level.
+- Which model runs each role isn't set here: see **Models per role** below.
 - `spec_hold` (optional; left out by default, which means off): `true` makes
   the factory stop before the build when a spec rests on a product or
   business decision (pricing, public copy, what is free versus paid). The
@@ -702,6 +684,63 @@ It must be non-interactive, must not rewrite files (no `--fix`, no
   before the first job is held (see **Labels** below). Add
   `"spec_hold": true` only when the user wants to settle product decisions
   before any code is written.
+
+**Models per role** (`factory/cc-config.json`). Which model runs each role
+is set apart from `config.json`, in a file per kind of run:
+
+- `factory/cc-config.json`: a run on Claude Code's own agents (`/factory run`).
+- `factory/t3-config.json`: a run through T3 Code, with the same keys. Only an
+  install that uses T3 Code has one: see **Running agents through T3 Code**.
+
+A run reads only its own kind's file. Leave `cc-config.json` as it is unless
+the user asks for other models. It holds:
+
+```json
+{
+  "model_targets": {
+    "opus":      { "providerInstanceId": "claudeCode", "model": "opus" },
+    "opus-high": { "providerInstanceId": "claudeCode", "model": "opus", "options": { "effort": "high" } },
+    "sonnet":    { "providerInstanceId": "claudeCode", "model": "sonnet" }
+  },
+  "agent_models": { "builder": "opus-high" },
+  "review_routing": {
+    "low":    { "code": "sonnet" },
+    "medium": { "code": "sonnet", "silent-failures": "sonnet" },
+    "high":   { "code": "opus-high", "silent-failures": "sonnet" }
+  },
+  "surface_reviewers": {
+    "ui": { "ux": "sonnet", "ui": "sonnet" },
+    "security": { "security": "opus" },
+    "db": { "db": "opus" }
+  },
+  "advisory_reviewers": ["silent-failures", "db"]
+}
+```
+
+- `model_targets`: the models the other entries choose from, under names of
+  your choice. In this file `providerInstanceId` is always `"claudeCode"`, and
+  `model` is one of Claude Code's short names: `fable`, `opus`, `sonnet` or
+  `haiku`. Claude Code can't pin a version, so a full model ID is refused.
+  `options` may set `effort` and nothing else: `low`, `medium`, `high`, `xhigh`
+  or `max`. Leaving it out keeps Claude Code's default for the model. Set an
+  effort only when the user asks for one.
+- Every entry of `agent_models`, `review_routing` and `surface_reviewers` is
+  the name of a target in this file's `model_targets`, and nothing else. A name
+  with no target, or an object, is an error that names the entry.
+- `agent_models` (optional; empty by default): the target for `intake`,
+  `spec-writer`, `builder` and `approver`. An agent it doesn't list uses its
+  frontmatter model. A reviewer key is ignored with a warning. Add an entry
+  only when the user asks for a different model for one of these agents.
+- `review_routing`: the reviewers a job gets by intake's risk, and each one's
+  target. `surface_reviewers`: the ones a surface adds; its entry replaces the
+  risk's for the same reviewer.
+- `advisory_reviewers`: reviewers whose CHANGES never send a job back or hold
+  it from approval.
+
+A job is routed from the file of the run that routes it, and belongs to that
+kind of run from then on: a run of the other kind stops on it. To move it, run
+`factory/bin/route <job>` in that other run. The job then gets the reviewers
+the run's own file gives it.
 
 **Jira credentials** (Jira only). The factory talks to Jira's REST API as the
 account that owns an Atlassian API token. Every comment and label change shows
@@ -927,13 +966,16 @@ missing later, the factory warns on the job rather than creating it.
    `python3` on PATH.
 3. Each file in `.claude/agents/` has only these frontmatter keys: `name`,
    `description`, `tools`, `model`, and `hooks` on the builder. The reviewers
-   have no `model`: `review_routing` and `surface_reviewers` in `factory/config.json`
+   have no `model`: `review_routing` and `surface_reviewers` in `factory/cc-config.json`
    set theirs. A project changes the other four agents' models with
-   `agent_models` in `factory/config.json`, not by editing their frontmatter.
-   Effort is set in `factory/config.json` too, never with an `effort:`
+   `agent_models` in `factory/cc-config.json`, not by editing their frontmatter.
+   Effort is set on a target in `factory/cc-config.json` too, never with an `effort:`
    frontmatter key. Claude Code ignores unknown keys without a warning, so a typo silently
    changes behaviour.
-4. `python3 -m json.tool factory/config.json` succeeds.
+4. `python3 -m json.tool factory/config.json` and
+   `python3 -m json.tool factory/cc-config.json` succeed, and
+   `factory/bin/job model builder` exits 0: it checks every entry of
+   `cc-config.json`.
 5. `git check-ignore factory/jobs/x .worktrees/x` prints both paths. Then, with
    `git status --porcelain --untracked-files=all`:
    - local: it lists no file from step 1 and no `factory/reference.json`. From
@@ -1130,39 +1172,58 @@ such as opening a PR or merging. Claude has it.
 
 **2. Choose the targets.** In a T3 thread in the project, call
 `orchestrator_capabilities` to see the providers, models and options, and ask
-the user what each role should run on. Then add to `factory/config.json`:
+the user what each role should run on. Then write `factory/t3-config.json`:
 
 ```json
-"t3_targets": {
-  "opus": { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": { "effort": "medium" } },
-  "sol": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "medium" } },
-  "sol-high": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "high" } }
-},
-"t3_default_reviewer": "sol",
-"agent_models": {
-  "intake": { "t3": "opus" },
-  "spec-writer": { "t3": "opus" },
-  "builder": { "t3": "opus" },
-  "approver": { "t3": "sol-high" }
+{
+  "model_targets": {
+    "opus": { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": { "effort": "medium" } },
+    "sol": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "medium" } },
+    "sol-high": { "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "high" } }
+  },
+  "agent_models": {
+    "intake": "opus",
+    "spec-writer": "opus",
+    "builder": "opus",
+    "approver": "sol-high"
+  },
+  "review_routing": {
+    "low":    { "code": "sol" },
+    "medium": { "code": "sol", "silent-failures": "sol" },
+    "high":   { "code": "sol-high", "silent-failures": "sol" }
+  },
+  "surface_reviewers": {
+    "ui": { "ux": "opus", "ui": "opus" },
+    "security": { "security": "sol-high" },
+    "db": { "db": "sol" }
+  },
+  "advisory_reviewers": ["silent-failures", "db"]
 }
 ```
 
-- `t3_targets`: names of your choice. `options` are the ones the catalog lists
+It has the keys `factory/cc-config.json` has (step 2, **Models per role**),
+and a T3 run reads it instead of that file: the two may give a job different
+reviewers and advisory lists. Add `factory/t3-config.json` to what Git keeps
+or ignores as the install does `factory/config.json`.
+
+- `model_targets`: names of your choice. Each is a T3 Code provider instance,
+  one of its models by its full ID, and `options`: the ones the catalog lists
   for that model, by its names and values. An option left out runs at the
   catalog's default, whatever the coordinator runs at.
-- `t3`, in an entry of `agent_models`, `review_routing` or
-  `surface_reviewers`, is the target for that entry. It sits beside `model` and
-  `effort`, which still set what a native run uses:
-  `"high": { "code": { "model": "opus", "t3": "sol-high" } }`. The same reviewer
+- Every entry of `agent_models`, `review_routing` and `surface_reviewers`
+  names a target in this file. A name that only `cc-config.json` has is an
+  error. All four of `agent_models` need one. The same reviewer
   can have another target at another risk or for a surface.
-- `t3_default_reviewer`: the target of every reviewer whose entry names none.
-- `execution` (optional, default `"native"`): `"t3"` makes a plain
-  `/factory run` stop and point at T3 Code, so no run falls back to the native
-  agents unnoticed. `job lease take --native` still starts a native one.
 - `t3_role_needs` (optional): what a role needs in this project beyond its own
   tools, such as `{ "reviewer-code": { "skills": ["our-style"], "mcp": ["docs"] } }`.
   The child checks for each before it starts, and is `blocked` with its name
   when one is missing. Intake can't be given any.
+
+And in `factory/config.json`:
+
+- `execution` (optional, default `"native"`): `"t3"` makes a plain
+  `/factory run` stop and point at T3 Code, so no run falls back to the native
+  agents unnoticed. `job lease take --native` still starts a native one.
 - `t3_max_tasks` (optional, default 6): how many children run at once.
 - `t3_wait_hours` (optional, default 4): how long the lease outlives the
   coordinator's last command while children work.
@@ -1309,24 +1370,47 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
   escalation rules, and what the project is for); take everything else from
   the reference. Frontmatter follows the reference exactly: the same keys, and
   a `model` only on the agents that have one there. Reviewers have none,
-  because `config.json` `review_routing` sets their models. If the project had
+  because `cc-config.json` `review_routing` sets their models. If the project had
   changed a `model:` line in intake's, spec-writer's, builder's or approver's
   frontmatter, move that choice into `agent_models` (with the user's
   agreement) before taking the reference's frontmatter.
 - **`factory/config.json`**: keep every value this project set (tracker, code
   host, base branch, `repos`, labels, `protected_paths`, ports, `bash`,
-  `branch_format`, `agent_models`). If this file has a `routing` section,
-  rename it to `review_routing` and keep its values before adding missing
-  keys: that keeps the project's reviewer choices, instead of a default
-  `review_routing` beside an unused `routing`. Add any key the reference has that this file lacks, with
+  `branch_format`, `execution`). Add any key the reference has that this file lacks, with
   the reference's value. Merge `prices_usd_per_mtok`: take the reference's
   prices and keep any model this file prices that the reference doesn't. For
-  `review_routing`, `surface_reviewers`, `concurrency` and `max_rounds`, when the
+  `concurrency` and `max_rounds`, when the
   local value differs from the reference's, show both side by side and ask
   which to keep: the reference's defaults may have moved, or the user may
-  have chosen theirs. Keep object-form entries (`{"model": ..., "effort":
-  ...}`) as they are, and when comparing `review_routing` or
-  `surface_reviewers` with the reference, compare both model and effort.
+  have chosen theirs.
+- **Model settings from an older `config.json`.** An install from before the
+  model settings had their own files holds them in `config.json`, and every
+  `job` and `route` command refuses that file until they are moved, naming
+  each key. Move them by hand, with the user, as **Models per role** in step 2
+  shows:
+  - Write `factory/cc-config.json`. Give it a `model_targets` entry for each
+    model the old file named (`"opus": { "providerInstanceId": "claudeCode",
+    "model": "opus" }`), and one more for each model and effort pair an
+    object entry set (`{"model": "opus", "effort": "high"}` becomes a target
+    such as `opus-high`). Move `agent_models`, `review_routing`,
+    `surface_reviewers` and `advisory_reviewers` there, each entry now the name
+    of its target. An old `routing` section is `review_routing`. An
+    `agent_models` entry that set only an effort needs a model now: use the
+    one in that agent's frontmatter.
+  - An install that used T3 Code also gets `factory/t3-config.json`:
+    `t3_targets` becomes its `model_targets`, `t3_role_needs` moves there, and
+    its `agent_models`, `review_routing` and `surface_reviewers` name the
+    target each entry's `t3` named, or `t3_default_reviewer`'s for a reviewer
+    entry without one. `advisory_reviewers` is copied.
+  - Take all of those keys, and `t3_default_reviewer`, out of `config.json`.
+    `execution` stays there.
+  - Add both files to `protected_paths`.
+
+  A job routed before the move keeps the reviewers it had, and still finishes.
+- **`factory/cc-config.json`** (an install that already has one): keep the
+  project's. When its `review_routing` or `surface_reviewers` differ from the
+  reference's, show both side by side, targets included, and ask which to
+  keep.
 - **`factory/checks.sh`** (or `factory/checks/<repo>.sh` in a workspace):
   leave it alone.
 - **`AGENTS.md`** (or `CLAUDE.md`): check it against step 2's **`AGENTS.md`**
@@ -1337,9 +1421,10 @@ or delete `factory/reference.json` here: it's rewritten before **4. Verify**.
   missing label; on Linear, ask the user to create each label `check-tracker`
   names as missing).
 - **T3 Code.** An install from before T3 support gets its files, and nothing
-  else changes: add no `t3_targets` or `execution` to its `config.json`, and
+  else changes: write no `t3-config.json` and add no `execution` to its
+  `config.json`, and
   mention **Running agents through T3 Code** only if the user asks about other
-  providers. Keep the `t3` parts of an install that has them.
+  providers. Keep the `t3-config.json` of an install that has one.
 - **Trackers added since the install.** Linear arrived as a third tracker
   (`"type": "linear"`). It's opt-in: an install on GitHub Issues or Jira keeps
   its `tracker` as it is, and nothing about Linear is added to its

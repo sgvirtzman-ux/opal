@@ -138,12 +138,14 @@ check("a reopened ticket's job records its own commits, not the old job's",
 # ================= what each agent ran with: job spawned, provenance ==================
 print("--- job spawned")
 sha = lambda path: hashlib.sha256((f.repo / path).read_bytes()).hexdigest()
-FIELDS = {"agent", "model", "effort", "agent_sha256", "config_sha256", "skill_sha256", "factory_commit", "factory_dirty"}
+FIELDS = {"agent", "model", "effort", "agent_sha256", "config_sha256", "models_sha256", "skill_sha256", "factory_commit", "factory_dirty"}
 INTAKE = {"intake_sha", "intake_dirty"}  # on an intake spawn only
-cfg_path = f.repo / "factory/config.json"
+cfg_path = f.repo / "factory/cc-config.json"
 cfg = json.loads(cfg_path.read_text())
-cfg["agent_models"] = {"spec-writer": "opus", "builder": {"model": "sonnet", "effort": "high"}, "approver": {"effort": "low"}}
-cfg["review_routing"]["medium"] = {"code": {"model": "opus", "effort": "max"}, "silent-failures": "sonnet"}
+cc = lambda model, effort: {"providerInstanceId": "claudeCode", "model": model, "options": {"effort": effort}}
+cfg["model_targets"].update({"sonnet-high": cc("sonnet", "high"), "opus-max": cc("opus", "max"), "haiku-low": cc("haiku", "low")})
+cfg["agent_models"] = {"spec-writer": "opus", "builder": "sonnet-high", "approver": "haiku-low"}
+cfg["review_routing"]["medium"] = {"code": "opus-max", "silent-failures": "sonnet"}
 cfg_path.write_text(json.dumps(cfg, indent=2))
 f.git("commit", "-qam", "config")
 j = create("7")
@@ -186,11 +188,12 @@ check("agent, round, model and effort: agent_models for the four pipeline agents
       [(x["agent"], x["round"], x["model"], x["effort"]) for x in got]
       == [("intake", 0, None, None), ("spec-writer", 0, "opus", None), ("builder", 1, "sonnet", "high"),
           ("reviewer-code", 1, "opus", "max"), ("reviewer-silent-failures", 1, "sonnet", None),
-          ("approver", 1, None, "low"), ("approver", 1, None, "low")], got)
+          ("approver", 1, "haiku", "low"), ("approver", 1, "haiku", "low")], got)
 check("each spawn line has the stage it happened in",
       [e["stage"] for e in evs] == ["intake", "spec", "build", "review", "review", "approve", "approve"], evs)
 check("the hashes are the files' and factory_commit the checkout's HEAD, clean",
       got[0]["agent_sha256"] == sha(".claude/agents/intake.md") and got[0]["config_sha256"] == sha("factory/config.json")
+      and got[0]["models_sha256"] == sha("factory/cc-config.json")
       and got[0]["skill_sha256"] == sha(".claude/skills/factory/SKILL.md") and got[0]["factory_commit"] == rev("HEAD")
       and [x["factory_dirty"] for x in got] == [False] * 6 + [True], got)
 check("editing approver.md between two spawns changes only agent_sha256 and factory_dirty",

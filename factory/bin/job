@@ -117,27 +117,28 @@ Usage:
                                  replaces it
   job reject <job>               needs-info, needs-decision, needs-human, handoff or parked → rejected,
                                  with your reason (stdin)
-  job agents <job> <json>        record the routed agent set (called by factory/bin/route)
+  job agents <job> <json>        record the routed agent set (called by factory/bin/route). For a job a run of
+                                 the other kind routed, this moves it to this kind: refused while an agent works
   job sync <job> [--local]       refresh reviews, gate, cost and tokens from the job's files. With
                                  tracker.team_dashboard (Jira), also write the job's stage field and property
                                  on its ticket again, which every stage change does too; --local (used by
                                  factory/bin/route) leaves that out
   job summary [<job>...]         table of jobs: issue, stage, PR, tokens and cost, time
   job header <job>               the line every agent prompt for the job starts with
-  job model <agent>              the model config.json agent_models sets for intake, spec-writer,
-                                 builder or approver; prints nothing when it sets none
-  job effort <agent>             the effort level (low, medium, high, xhigh, max) config.json
-                                 agent_models sets for the same four; prints nothing when it sets none
+  job model <agent>              the model of the target cc-config.json agent_models names for intake,
+                                 spec-writer, builder or approver; prints nothing when it names none
+  job effort <agent>             the effort level (low, medium, high, xhigh, max) of that target, for the
+                                 same four; prints nothing when it sets none
   job spawned <job> <agent>      record that <agent> (its subagent_type) is about to be spawned for the job: the
                                  model, effort, prompt file and config it runs with, and for intake the commit
                                  of the checkouts it reads, in job.json `provenance` and events.jsonl.
                                  Prints nothing
   job t3 catalog [--search <term>]
                                  keep what T3's orchestrator_capabilities tool returned (stdin) as this
-                                 run's evidence of what T3 can run, and say which config.json t3_targets can't.
+                                 run's evidence of what T3 can run, and say which t3-config.json model_targets can't.
                                  --search adds the result of a search for a model a shortened list left out
   job t3 check [<job>]           whether every agent the job's stage starts has a T3 target that can run;
-                                 without a job, every role in config.json. Exits 1 naming each that can't
+                                 without a job, every role in t3-config.json. Exits 1 naming each that can't
   job t3 next <job>              what the T3 coordinator does about the job now, one line each: DISPATCH an agent, RELEASE
                                  an intake, RUN a command, WAIT for an agent, HELD for a person, STOP, or DONE with its stage
   job t3 dispatch <job> <agent>  record that an agent the job's stage starts is about to run as a T3 child task, write
@@ -154,7 +155,7 @@ Usage:
                                  the attempt is to stop; it counts as stopped when an update says so
   job t3 discard <job> <attempt> a person looked at a held attempt (what they found on stdin): the agent may run again
   job t3 cleanup <job> <attempt> close the browser session and stop the dev server an ended attempt left on its port
-  job t3 retarget <job> <agent>  give an agent the target config.json names now. Without it a job keeps the one it had
+  job t3 retarget <job> <agent>  give an agent the target t3-config.json names now. Without it a job keeps the one it had
   job t3 status [<job>]          the job's attempts, or every job's open ones, and what to do about each
   job t3 roles                   what each role may write and needs, and how each limit on it holds
   job comment <job>              post your words (stdin) on the job's issue as the operator
@@ -489,6 +490,46 @@ def execution():
     return value
 
 
+def run_kind():
+    """The kind of the run that holds the lease: t3 when its lease says so, else native (Claude Code's own agents).
+    With no lease, the kind config.json `execution` makes a run by default."""
+    lease = read_lease()
+    return execution() if lease is None else "t3" if lease.get("execution") == "t3" else "native"
+
+
+_models = {}
+
+
+def models(kind=None):
+    """The model config of a kind of run, read and checked once: cc-config.json for native, t3-config.json for t3.
+    Without a kind, the one of the run that holds the lease."""
+    kind = kind or run_kind()
+    if kind not in _models:
+        _models[kind] = routing.load(FACTORY, kind)
+    return _models[kind]
+
+
+def routed_for(job, kind):
+    """Whether the job's routed agent set is one a run of this kind can use. A T3 run's routing says `kind: t3`. One
+    without a `kind` is a native run's, or from before the model configs were split: it holds native models, and
+    then T3 targets too for the reviewers that had one."""
+    agents = job["agents"] or {}
+    if "kind" in agents:
+        return agents["kind"] == kind
+    return kind == "native" or all(r in agents.get("t3", {}) for r in agents.get("reviewers", {}))
+
+
+def kind_problem(job, kind):
+    """Why a run of this kind doesn't start the job's agents, or None: a routed job belongs to the kind that routed
+    it, since the two model configs may give it different reviewers. Not in intake, which ends with a routing."""
+    if not job["agents"] or job["stage"] == "intake" or routed_for(job, kind):
+        return None
+    other = "t3" if kind == "native" else "native"
+    return (f"{job['id']} was routed by {routing.RUNS[other]}, from factory/{routing.FILES[other]}, and this is "
+            f"{routing.RUNS[kind]}. To move the job to this run, with the reviewers factory/{routing.FILES[kind]} gives "
+            f"it, run factory/bin/route {job['id']}. Nothing was started")
+
+
 def require_t3_lease():
     """The lease, when this T3 thread holds it for a T3 run; refuses otherwise."""
     lease = read_lease()
@@ -613,7 +654,7 @@ def require_lease_not_elsewhere():
 # None of it goes into job.json. The job's lock, taken in load(), keeps
 # appends from overlapping.
 
-EVENTS = ("baseline", "created", "spawn", "attempt", "gate", "verdict", "pr", "stage", "reverted", "outcome")
+EVENTS = ("baseline", "created", "rerouted", "spawn", "attempt", "gate", "verdict", "pr", "stage", "reverted", "outcome")
 _on_disk = {}  # job id → the job as job.json holds it, as this process last read or wrote it
 _queued = {}  # job id → spawn, gate and verdict lines, for the next save
 _notes = {}  # job id → extra fields for the next save's stage line
@@ -893,6 +934,7 @@ def dashboard_property(job, settings):
     intake = job.get("intake") or {}
     risk = intake.get("risk")
     routed = (job.get("agents") or {}).get("reviewers") or {}
+    tables = models((job.get("agents") or {}).get("kind"))  # the config that routed the job, or this run's
     value = {
         "format": 1,
         "factory": settings["factory"],
@@ -903,8 +945,8 @@ def dashboard_property(job, settings):
         "stage": job["stage"],
         "round": job["round"],
         "round_limit": job["round_limit"],
-        "risk": risk if risk in CONFIG.get("review_routing", {}) else None,
-        "surfaces": [s for s in intake.get("surfaces") or [] if s in CONFIG.get("surface_reviewers", {})],
+        "risk": risk if risk in tables.review_routing else None,
+        "surfaces": [s for s in intake.get("surfaces") or [] if s in tables.surface_reviewers],
         "gate": job["gate"] if job.get("gate") in {"PASS", "FAIL"} else None,
         "reviews": {r: v for r, v in (job.get("reviews") or {}).items()
                     if r in routed and v in {"PASS", "CHANGES", "pending", "invalid"}},
@@ -3204,11 +3246,11 @@ def cmd_lease():
 
 def t3_needed_by():
     """Who a T3 run is for, as `role → target` text, for a refusal to name."""
-    targets = {a: e["t3"] for a, e in routing.agent_models(CONFIG).items() if "t3" in e}
-    for section in ("review_routing", "surface_reviewers"):
-        for name, entries in routing.reviewer_table(CONFIG, section).items():
-            targets.update({f"reviewer-{r} ({name})": e.get("t3") or routing.default_reviewer(CONFIG)
-                            for r, e in entries.items() if e.get("t3") or routing.default_reviewer(CONFIG)})
+    m = models("t3")
+    targets = dict(m.agent_models)
+    for section in routing.SECTIONS:
+        for name, entries in getattr(m, section).items():
+            targets.update({f"reviewer-{r} ({name})": target for r, target in entries.items()})
     return ", ".join(f"{who} → {name}" for who, name in targets.items()) or "no role has a T3 target yet"
 
 
@@ -3217,12 +3259,14 @@ def cmd_lease_take(watch, mode=None):
     says how the run starts its agents, or None for config.json `execution`."""
     if mode == "t3":
         sid = t3.thread_identity(os.environ)
-        require(sid, "a T3 run needs a T3 Code thread, and this session isn't one: T3CODE_THREAD_ID isn't set, so the "
-                     f"delegate_task tool isn't there for {t3_needed_by()}. Open this folder as a project in T3 Code, "
-                     "start a thread and ask for the factory-t3 skill. For a run on Claude Code's own agents, use "
-                     "`job lease take --native`. Nothing was started")
+        if not sid:  # the message reads t3-config.json, which only a T3 run needs
+            raise Refused("a T3 run needs a T3 Code thread, and this session isn't one: T3CODE_THREAD_ID isn't set, so the "
+                          f"delegate_task tool isn't there for {t3_needed_by()}. Open this folder as a project in T3 Code, "
+                          "start a thread and ask for the factory-t3 skill. For a run on Claude Code's own agents, use "
+                          "`job lease take --native`. Nothing was started")
     else:
-        require(mode == "native" or execution() == "native",
+        if mode != "native" and execution() != "native":
+            raise Refused(
                 f"config.json execution is t3, so agents run through T3 Code: {t3_needed_by()}. "
                 + ("This is a T3 thread: use the factory-t3 skill, which takes the lease with --t3"
                    if t3.thread_identity(os.environ) else
@@ -3548,9 +3592,24 @@ def cmd_reject(job, text):
 
 
 def cmd_agents(job, spec):
-    if job["stage"] != "intake" or (job["intake"] or {}).get("decision") != "ACCEPT":
-        die(f"{job['id']}: route only an intake job that intake ACCEPTed")
-    job["agents"] = json.loads(spec)
+    """Record the agent set `route` worked out. After intake, only as a move: the job was routed by a run of the
+    other kind, and gets the reviewers this kind's model config gives it."""
+    new, old = json.loads(spec), job["agents"]
+    if job["stage"] == "intake" or not old:
+        if job["stage"] != "intake" or (job["intake"] or {}).get("decision") != "ACCEPT":
+            die(f"{job['id']}: route only an intake job that intake ACCEPTed")
+    else:
+        kind = new.get("kind", "native")
+        require(not routed_for(job, kind), f"{job['id']} is already routed for {routing.RUNS[kind]}: a job is routed "
+                                           "again only to move it to a run of the other kind")
+        at_work = [a for a in job.get("attempts", []) if a["state"] in t3.OPEN_STATES or a["state"] == "held"]
+        require(not at_work, f"{job['id']} can't move while an agent is at work: "
+                             + ", ".join(f"{a['agent']} ({a['id']} is {a['state']})" for a in at_work)
+                             + f". See job t3 status {job['id']}")
+        new["moved"] = now()  # a builder's thread from before doesn't take the next round
+        show = lambda agents: {k: agents.get(k) for k in ("kind", "reviewers", "advisory") if agents.get(k)}
+        _queued.setdefault(job["id"], []).append({"event": "rerouted", "from": show(old), "to": show(new)})
+    job["agents"] = new
     save(job)
 
 
@@ -3570,21 +3629,31 @@ def header_line(job):
     return " ".join(parts)
 
 
-def agent_setting(agent):
-    """What config.json agent_models sets for one of the four pipeline agents: {"model"?, "effort"?, "t3"?}.
+def agent_target(agent, kind):
+    """The target a kind's model config names for one of the four pipeline agents in agent_models, or None.
 
-    Checks the whole section on every call, and warns about keys that aren't one of the four."""
-    entries = routing.agent_models(CONFIG)
-    for key in entries:
+    Warns about keys that aren't one of the four."""
+    m = models(kind)
+    for key in m.agent_models:
         if key not in AGENT_MODELS:
-            print(f"job: warning: config.json agent_models: {key} is ignored; only intake, spec-writer, builder "
+            print(f"job: warning: {m.file} agent_models: {key} is ignored; only intake, spec-writer, builder "
                   "and approver are set there (reviewers' models come from review_routing and surface_reviewers)",
                   file=sys.stderr)
-    return entries.get(agent, {})
+    return m.agent_models.get(agent)
+
+
+def agent_setting(agent):
+    """What a native run starts one of the four pipeline agents with: {"model"?, "effort"?}, from the target
+    cc-config.json agent_models names for it. Empty when it names none: the agent runs on its role file's model."""
+    name = agent_target(agent, "native")
+    if not name:
+        return {}
+    effort = models("native").effort(name)
+    return {"model": models("native").model(name), **({"effort": effort} if effort else {})}
 
 
 def cmd_model(agent):
-    """The model config.json agent_models sets for one of the four pipeline agents, or nothing."""
+    """The model of the target cc-config.json agent_models names for one of the four pipeline agents, or nothing."""
     if agent not in AGENT_MODELS:
         die(f"model: {agent} isn't intake, spec-writer, builder or approver; reviewers' models come from "
             "job.json agents.reviewers (review_routing and surface_reviewers)")
@@ -3594,7 +3663,7 @@ def cmd_model(agent):
 
 
 def cmd_effort(agent):
-    """The effort config.json agent_models sets for one of the four pipeline agents, or nothing."""
+    """The effort of the target cc-config.json agent_models names for one of the four pipeline agents, or nothing."""
     if agent not in AGENT_MODELS:
         die(f"effort: {agent} isn't intake, spec-writer, builder or approver; reviewers' effort comes from "
             "job.json agents.effort (review_routing and surface_reviewers)")
@@ -3608,6 +3677,8 @@ def cmd_spawned(job, agent):
     lease = read_lease()
     require(not (lease and lease.get("execution") == "t3" and lease["holder"] == session_id()),
             "this run goes through T3 Code, which starts its agents with `job t3`, not Claude Code's Agent tool")
+    problem = kind_problem(job, "native")
+    require(not problem, problem)
     routed = job["agents"] or {}
     reviewer = agent.removeprefix("reviewer-")
     if agent in AGENT_MODELS:
@@ -3621,11 +3692,12 @@ def cmd_spawned(job, agent):
 
 
 def record_spawn(job, agent, setting, t3=None):
-    """Save what a spawn runs with. t3: a T3 attempt's id, target, options and brief hash, beside the same hashes and
+    """Save what a spawn runs with, and the hash of each file that says so (`models`: the model config of the run's
+    kind). t3: a T3 attempt's id, target, options and brief hash, beside the same hashes and
     commits a native spawn has. One spawn is one line, however often its task is looked up again."""
     skill = "factory-t3" if t3 else "factory"
     files = {"agent": ROOT / ".claude" / "agents" / f"{agent}.md", "config": FACTORY / "config.json",
-             "skill": ROOT / ".claude" / "skills" / skill / "SKILL.md"}
+             "models": FACTORY / routing.FILES["t3" if t3 else "native"], "skill": ROOT / ".claude" / "skills" / skill / "SKILL.md"}
     hashes = {}
     for name, path in files.items():
         try:
@@ -3682,21 +3754,22 @@ def t3_catalog():
 
 
 def t3_target(job, agent):
-    """The resolved target of one of the job's roles: the one it was given first, whatever config.json says now."""
+    """The resolved target of one of the job's roles: the one it was given first, whatever t3-config.json says now."""
+    problem = kind_problem(job, "t3")
+    require(not problem, problem)
     reviewer = agent.removeprefix("reviewer-")
     if agent in AGENT_MODELS:
         kept = job.get("t3_targets", {}).get(agent)
-        name = None if kept else agent_setting(agent).get("t3")
+        name = None if kept else agent_target(agent, "t3")
         where = f"agent_models.{agent}"
     else:
         routed = job["agents"] or {}
         require(agent != reviewer and reviewer in routed.get("reviewers", {}), f"{job['id']} wasn't routed to {agent}")
         kept = routed.get("t3", {}).get(reviewer)
-        entry = {} if kept else routing.routed(CONFIG, job["intake"]).get(reviewer, {})
-        name = entry.get("t3") or routing.default_reviewer(CONFIG)
-        where = f"the {reviewer} entry of review_routing or surface_reviewers (or t3_default_reviewer)"
-    require(kept or name, f"{job['id']}: {agent} has no T3 target: set `t3` in config.json, in {where}")
-    return kept or routing.resolve(CONFIG, name)
+        name = None if kept else models("t3").routed(CONFIG, job["intake"]).get(reviewer)
+        where = f"the {reviewer} entry of review_routing or surface_reviewers"
+    require(kept or name, f"{job['id']}: {agent} has no T3 target: name one in factory/t3-config.json, in {where}")
+    return kept or models("t3").resolve(name)
 
 
 def keep_t3_target(job, agent, target):
@@ -3922,7 +3995,7 @@ def builder_notes(job):
 
 def role_needs(job, agent):
     """What the agent checks it has. A files-only job pushes nothing."""
-    wanted = t3.needs(CONFIG, agent)
+    wanted = t3.needs(models("t3").data, agent)
     if not deliverables.has_code(job):
         wanted["cli"] = [c for c in wanted["cli"] if c != "git push"]
     return wanted
@@ -3989,6 +4062,9 @@ def t3_next(job):
     """What a T3 coordinator does about the job now: lines of `DISPATCH`, `RELEASE`, `RUN`, `WAIT`, `HELD`, `STOP` or
     `DONE`."""
     job_id, stage, d = job["id"], job["stage"], job_dir(job["id"])
+    problem = kind_problem(job, "t3")
+    if problem:
+        return [f"STOP {problem}"]
     advance_to = lambda to: f"RUN factory/bin/job advance {job_id} {to}"
     last_round = job["round"] >= job.get("round_limit", 0)
     lines = []
@@ -4047,7 +4123,7 @@ def t3_next(job):
 
 
 def cmd_t3_retarget(job, agent):
-    """Give one of the job's roles the target config.json names now. A retry keeps the old one until someone asks."""
+    """Give one of the job's roles the target t3-config.json names now. A retry keeps the old one until someone asks."""
     require_t3_lease()
     require(agent in [a for a in t3_stage_agents(job)], f"{job['id']} is in {job['stage']}, which doesn't start {agent}")
     require(not [a for a in open_attempts(job) if a["agent"] == agent], f"{agent} has an attempt at work: see job t3 status {job['id']}")
@@ -4156,7 +4232,7 @@ def intake_problem(job, text):
     if kind not in deliverables.KINDS:
         return f"intake.md says DELIVERABLE: {kind}, not one of: {', '.join(deliverables.KINDS)}"
     try:
-        routing.routed(CONFIG, {"risk": fields["RISK"], "deliverable": kind, "surfaces": [
+        models().routed(CONFIG, {"risk": fields["RISK"], "deliverable": kind, "surfaces": [
             s.strip() for s in fields["SURFACES"].split(",") if s.strip() and s.strip() != "none"]})
     except routing.ConfigError as e:
         return f"intake.md can't be routed: {e}"
@@ -4169,7 +4245,8 @@ def thread_to_continue(job, last, target, holder):
     """The builder's last attempt, when its thread can take the next round: it stopped by itself, on the same target,
     and this coordinator started it. Its session knows the code; a cancelled or doubted one starts fresh."""
     ok = (last and last["agent"] == "builder" and last["state"] in ("completed", "failed", "blocked") and not last.get("discarded")
-          and last["thread"] and last["target"] == target and last["coordinator"] == holder)
+          and last["thread"] and last["target"] == target and last["coordinator"] == holder
+          and last["created"] >= (job["agents"] or {}).get("moved", ""))  # a job moved here since starts afresh
     return last if ok else None
 
 
@@ -4506,37 +4583,30 @@ def cmd_t3_catalog(term=None):
     tmp = T3_CATALOG.with_suffix(".tmp")
     tmp.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
     until_allowed(lambda: tmp.replace(T3_CATALOG))
-    targets = {name: {"target": name, **target} for name, target in routing.t3_targets(CONFIG).items()}
+    targets = {name: models("t3").resolve(name) for name in models("t3").targets}
     lines = t3_problems(catalog, targets)
     print("\n".join([f"T3 CATALOG: {len(targets) - sum(1 for t in targets.values() if t3.target_problem(catalog, t))}"
                      f" of {len(targets)} targets can run", *lines]))
 
 
 def cmd_t3_check(job=None):
-    """Whether everything the job's stage starts, or without a job every role in config.json, can run on T3 now."""
+    """Whether everything the job's stage starts, or without a job every role in t3-config.json, can run on T3 now."""
     catalog = t3_catalog()
     if job:
         agents = t3_stage_agents(job)
         require(agents, f"{job['id']} is in {job['stage']}, which starts no agent")
         targets = {a: t3_target(job, a) for a in agents}
     else:
-        targets, missing = {}, []
-        default = routing.default_reviewer(CONFIG)
+        m, targets, missing = models("t3"), {}, []
         for agent in AGENT_MODELS:
-            name = agent_setting(agent).get("t3")
+            name = agent_target(agent, "t3")
             if name:
-                targets[agent] = routing.resolve(CONFIG, name)
+                targets[agent] = m.resolve(name)
             else:
-                missing.append(f"- {agent} has no T3 target: set `t3` in config.json agent_models.{agent}")
-        for section in ("review_routing", "surface_reviewers"):
-            for table, entries in routing.reviewer_table(CONFIG, section).items():
-                for r, entry in entries.items():
-                    name = entry.get("t3") or default
-                    if name:
-                        targets[f"reviewer-{r} ({table})"] = routing.resolve(CONFIG, name)
-                    else:
-                        missing.append(f"- reviewer-{r} has no T3 target: set `t3` in config.json {section}.{table}.{r}, "
-                                       "or t3_default_reviewer")
+                missing.append(f"- {agent} has no T3 target: name one in factory/t3-config.json agent_models.{agent}")
+        for section in routing.SECTIONS:
+            for table, entries in getattr(m, section).items():
+                targets.update({f"reviewer-{r} ({table})": m.resolve(name) for r, name in entries.items()})
         require(not missing, "T3 CHECK: FAIL\n" + "\n".join(missing + t3_problems(catalog, targets)))
     lines = t3_problems(catalog, targets)
     require(not lines, "T3 CHECK: FAIL\n" + "\n".join(lines))
@@ -4679,6 +4749,8 @@ def main(argv):
         return
     cmd, args = argv[0], argv[1:]
     try:
+        problem = routing.old_layout(CONFIG)
+        require(not problem, problem)
         if cmd in LEASE_GUARDED:
             require_lease_not_elsewhere()
             if (read_lease() or {}).get("execution") == "t3" and session_id() == t3.thread_identity(os.environ) != "":

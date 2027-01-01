@@ -12,7 +12,7 @@ check = Checks()
 
 def cfg(c):
     c["spec_hold"] = True
-    c["agent_models"]["approver"] = {"t3": "sol-deep"}
+    c["agent_models"]["approver"] = "sol-deep"
 f = T3Factory("t3-spec-approver", range(1, 30), cfg)
 said = lambda r: (r.returncode, r.stdout, r.stderr)
 state = lambda jid, c: attempt(f, jid, c)["state"]

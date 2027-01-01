@@ -1,7 +1,8 @@
 """A job Claude Code's own agents did reads the same before and after: `job sync` and `job summary` with factory/ as it is
 at a git ref (default HEAD) and in the working tree, on identical copies of a job with fixed transcripts, at the same path.
 Usage, cost, tokens, provenance, intake commit, prompt hashes, output and events must match; so must what a new native
-spawn records. Needs a git checkout.
+spawn records. Each version runs with its own config files: the ref's may be from before the model settings had their
+own file (cc-config.json), so the hashes of those files are left out of the comparison. Needs a git checkout.
 
 Usage: python3 tests/test_t3_native.py [<ref>]
 """
@@ -20,7 +21,9 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z")
 old = work / "old"; old.mkdir()
 tar = subprocess.run(["git", "-C", str(REPO), "archive", REF, "factory", ".claude"], capture_output=True, check=True).stdout
 subprocess.run(["tar", "-x", "-C", str(old)], input=tar, check=True)
-SHARED = ("factory/config.json", ".claude/agents", ".claude/skills/factory")  # what the hashes are of: a project's, not the change's
+SHARED = (".claude/agents", ".claude/skills/factory")  # what the hashes are of: a project's, not the change's
+CONFIGS = ("factory/config.json", "factory/cc-config.json")  # each version's own
+OWN = ("config_sha256", "models_sha256")  # the hashes of those
 
 
 def install(source):
@@ -29,6 +32,10 @@ def install(source):
             shutil.rmtree(repo / "factory" / name)
     for name in ("factory/bin", "factory/lib"):
         shutil.copytree(source / name, repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in CONFIGS:
+        (repo / name).unlink(missing_ok=True)
+        if (source / name).exists():
+            shutil.copy2(source / name, repo / name)
 
 
 install(old)
@@ -74,8 +81,10 @@ def scenario(source):
         said.append([args, r.returncode, STAMP.sub("<t>", r.stdout), STAMP.sub("<t>", r.stderr)])
     read = lambda n, f: (repo / "factory/jobs" / n / f)
     spawn = json.loads(read("002-live", "job.json").read_text(encoding="utf-8"))["provenance"]
-    events = [STAMP.sub("<t>", read(n, "events.jsonl").read_text(encoding="utf-8")) if read(n, "events.jsonl").exists() else "" for n in (jid, "002-live")]
-    return {"said": said, "job": json.loads(read(jid, "job.json").read_text(encoding="utf-8")), "spawn": [{**s, "t": "<t>"} for s in spawn], "events": events}
+    less = lambda record: {k: v for k, v in record.items() if k not in OWN}
+    events = [[less(json.loads(STAMP.sub("<t>", line))) for line in read(n, "events.jsonl").read_text(encoding="utf-8").splitlines()]
+              if read(n, "events.jsonl").exists() else [] for n in (jid, "002-live")]
+    return {"said": said, "job": json.loads(read(jid, "job.json").read_text(encoding="utf-8")), "spawn": [less({**s, "t": "<t>"}) for s in spawn], "events": events}
 
 
 print(f"comparing factory/bin and factory/lib at {REF} with the working tree")
@@ -87,7 +96,7 @@ for key in ("tokens", "cost_usd", "usage_by_agent", "provenance", "intake_sha", 
 check("the whole job.json is the same", a["job"] == b["job"], [k for k in {*a["job"], *b["job"]} if a["job"].get(k) != b["job"].get(k)])
 for x, y in zip(a["said"], b["said"]):
     check(f"`job {' '.join(x[0])}` says the same", x == y and x[1] == 0, (x, y))
-check("a new native spawn records the same: model, effort, prompt, config and skill hashes, and intake's commit", a["spawn"] == b["spawn"]
+check("a new native spawn records the same: model, effort, prompt and skill hashes, and intake's commit", a["spawn"] == b["spawn"]
       and b["spawn"][0]["intake_sha"] == SHA and "t3" not in b["spawn"][0], (a["spawn"], b["spawn"]))
 check("and logs the same events", a["events"] == b["events"], (a["events"], b["events"]))
 check.finish()

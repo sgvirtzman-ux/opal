@@ -71,7 +71,7 @@ check("and the approver is next", next_(j) == ["DISPATCH approver"], next_(j))
 
 # ---- All of a round or none --------------------------------------------------------------
 off = catalog(); off["providers"][1].update(canRunChildTask=False, constraints=["Provider instance is disabled."])
-f.set_config(lambda c: c["surface_reviewers"]["security"].update(security={"model": "opus", "t3": "opus"}))
+f.set_config(lambda c: c["surface_reviewers"]["security"].update(security="opus"))
 j5 = gated(f, "5", "high", "security")
 f.act(COORD, "t3", "catalog", stdin=off)
 r = f.act(COORD, "t3", "dispatch", j5, "reviewer-code")
@@ -116,9 +116,11 @@ check("another thread resumes with only the lens that's missing", next_(j, OTHER
 from support import workdir
 made = workdir("t3-fixture") / "app"
 r = subprocess.run([sys.executable, str(REPO / "tests/t3/make_fixture.py"), str(made)], capture_output=True, text=True, env=f.env)
-c = json.loads((made / "factory/config.json").read_text(encoding="utf-8")) if r.returncode == 0 else {}
-check("it builds, with a target for every role", r.returncode == 0 and c["agent_models"]["approver"]["t3"] == "sol-approver"
-      and c["surface_reviewers"]["ui"]["ux"]["t3"] == "opus" and c["t3_default_reviewer"] in c["t3_targets"], said(r))
+c = json.loads((made / "factory/t3-config.json").read_text(encoding="utf-8")) if r.returncode == 0 else {}
+check("it builds, with a target for every role in t3-config.json, and the native run's cc-config.json beside it", r.returncode == 0
+      and c["agent_models"]["approver"] == "sol-approver" and c["surface_reviewers"]["ui"]["ux"] == "opus"
+      and c["review_routing"]["high"]["code"] in c["model_targets"] and (made / "factory/cc-config.json").exists()
+      and not {"agent_models", "review_routing", "t3_targets"} & set(json.loads((made / "factory/config.json").read_text(encoding="utf-8"))), said(r))
 ran = lambda *a: subprocess.run([sys.executable, *a], capture_output=True, text=True, cwd=made, env=dict(f.env, T3CODE_THREAD_ID=COORD))
 ran("factory/bin/job", "lease", "take", "--t3")
 r = subprocess.run([sys.executable, "factory/bin/job", "t3", "catalog"], input=json.dumps(CATALOG), capture_output=True, text=True, cwd=made,
