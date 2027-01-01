@@ -386,7 +386,8 @@ let repoColors = new Map()
 // config.json `done_compact_days` and `done_hide_days`: how long a finished job
 // shows in full, then compact, before it leaves the board. Missing or null: never.
 let doneDays = { compact: null, hide: null }
-// Who works a column. With T3 targets in config.json, intake's and the spec writer's models are those.
+// Who works a column. When config.json `execution` is t3, intake's and the spec writer's models are their targets'
+// in t3-config.json.
 let roleModels = {}
 const whoOf = (c) => {
   const role = { Intake: 'intake', Spec: 'spec-writer' }[c.label]
@@ -401,8 +402,14 @@ async function loadConfig() {
     const own = typeof r?.color === 'string' && CSS.supports('color', r.color) ? r.color : null
     return [name, own || REPO_COLORS[n] || hashColor(name)]
   }))
-  roleModels = config.execution !== 't3' ? {} : Object.fromEntries(['intake', 'spec-writer'].map((role) =>
-    [role, config.t3_targets?.[config.agent_models?.[role]?.t3]?.model]))
+  roleModels = {}
+  if (config.execution === 't3') {
+    try {
+      const t3 = JSON.parse(await fetchText('t3-config.json'))
+      roleModels = Object.fromEntries(['intake', 'spec-writer'].map((role) =>
+        [role, t3.model_targets?.[t3.agent_models?.[role]]?.model]))
+    } catch { /* no T3 model config yet: the columns name no model */ }
+  }
   doneDays = { compact: days(config.done_compact_days), hide: days(config.done_hide_days) }
 }
 

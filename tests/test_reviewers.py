@@ -4,11 +4,14 @@ route: risk and intake's surfaces pick the reviewers; `deliverable_surfaces`
 adds `db` to every job that delivers files; `advisory_reviewers` marks the ones
 on trial. job: advisory CHANGES never send a job back or hold it from approval,
 but the round still waits for them. The agent files, the dashboard and the
-floor page match config.json. job model: config.json `agent_models` sets the
-model for intake, spec-writer, builder and approver, ignores reviewer keys with
-a warning and refuses bad values. job effort: an `{"model", "effort"}` entry
-there sets the effort too; route records reviewers' effort from the same object
-form in `agents.effort`, and refuses a bad entry in either routing table."""
+floor page match cc-config.json, the model config of a native run. job model:
+its `agent_models` names a target for intake, spec-writer, builder and
+approver, ignores reviewer keys with a warning and refuses bad values. job
+effort: the target's effort; route records reviewers' effort from their targets
+in `agents.effort`, and refuses a bad entry in either routing table. Every
+entry is the name of a target in the file's `model_targets`: an object, a name
+with no target and a target Claude Code can't start are refused, and so is a
+config.json that still holds the model settings."""
 import json, os, re, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,11 +24,12 @@ def gh_cfg(cfg):
     cfg["tracker"] = {"type": "github"}; cfg["codehost"] = {"type": "github"}; cfg["concurrency"] = 20
 ghdir = workdir("fake-gh-reviewers"); gstate = ghdir / "gh_state.json"; glog = ghdir / "gh_log.jsonl"
 gstate.write_text(json.dumps({"issues": {str(n): {"title": f"Issue {n}", "body": "b", "author": "alice", "labels": ["factory"],
-    "state": "OPEN", "comments": []} for n in range(31, 48)}}))
+    "state": "OPEN", "comments": []} for n in range(31, 56)}}))
 glog.write_text("")
 f = Factory("reviewers", gh_cfg, {"PATH": f"{FAKE_BIN}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_STATE": str(gstate),
                                    "FAKE_GH_LOG": str(glog)})
-cfg_path = f.repo / "factory/config.json"
+main_path = f.repo / "factory/config.json"
+cfg_path = f.repo / "factory/cc-config.json"  # every model setting of a native run
 
 
 def accept(issue, risk, surfaces, deliverable="code"):
@@ -75,7 +79,7 @@ check("a both job that already lists db gets it once, alongside the other surfac
       list(f.state(j4)["agents"]["reviewers"]) == ["code", "silent-failures", "ux", "ui", "security", "db"],
       f.state(j4)["agents"])
 
-# A config that still has the old key instead of review_routing: route fails plainly and doesn't read it.
+# A model config that has another key instead of review_routing: route fails plainly and doesn't read it.
 saved_routing_cfg = cfg_path.read_text()
 cfg = json.loads(saved_routing_cfg); cfg["routing"] = cfg.pop("review_routing"); cfg_path.write_text(json.dumps(cfg, indent=2))
 j8 = f.job("create", "38").stdout.strip()
@@ -181,14 +185,14 @@ check("a reviewer taken off advisory_reviewers blocks again",
 check("a job routed earlier keeps its advisory list", f.state(j2)["agents"]["advisory"] == ["silent-failures", "db"])
 
 # ---- Agents and config agree -----------------------------------------------
-cfg = json.loads((f.repo / "factory/config.json").read_text())
+cfg = json.loads(cfg_path.read_text())
 routed = set()
 for table in (cfg["review_routing"], cfg["surface_reviewers"]):
     for m in table.values():
         routed |= set(m)
 agents = f.repo / ".claude/agents"
 missing = [r for r in routed if not (agents / f"reviewer-{r}.md").exists()]
-check("every reviewer config.json routes has an agent file", not missing, missing)
+check("every reviewer cc-config.json routes has an agent file", not missing, missing)
 bad = []
 for r in routed - set(missing):
     text = (agents / f"reviewer-{r}.md").read_text()
@@ -207,7 +211,7 @@ bad = [r for r in sorted(routed - set(missing))
        if squash(READ_IN_FULL) not in squash((agents / f"reviewer-{r}.md").read_text())
        or squash(BEFORE_REPLY.format(r=r)) not in squash((agents / f"reviewer-{r}.md").read_text())]
 check("every reviewer agent carries the same read-in-full and write-before-reply wording", not bad, bad)
-surfaces = {s for d in cfg["deliverable_surfaces"].values() for s in d}
+surfaces = {s for d in json.loads(main_path.read_text())["deliverable_surfaces"].values() for s in d}
 check("deliverable_surfaces names only configured surfaces", surfaces <= set(cfg["surface_reviewers"]), surfaces)
 intake = (f.repo / ".claude/agents/intake.md").read_text()
 check("intake defines every configured surface",
@@ -220,11 +224,19 @@ check("the floor page knows every routed reviewer", all(f'{{ "name": "{r}", "sho
 
 # ---- Agent models ----------------------------------------------------------
 PIPELINE = ("intake", "spec-writer", "builder", "approver")
-saved_cfg = cfg_path.read_text()
+CC = lambda model, effort=None: {"providerInstanceId": "claudeCode", "model": model, **({"options": {"effort": effort}} if effort else {})}
+cfg = json.loads(cfg_path.read_text())
+cfg["model_targets"].update({"fable": CC("fable"), "opus-xhigh": CC("opus", "xhigh"), "opus-high": CC("opus", "high"),
+                             "opus-max": CC("opus", "max"), "sonnet-low": CC("sonnet", "low")})
+saved_cfg = json.dumps(cfg, indent=2); cfg_path.write_text(saved_cfg)
+
+
+def set_models(**changes):
+    cfg = json.loads(saved_cfg); cfg.update(changes); cfg_path.write_text(json.dumps(cfg, indent=2))
 
 
 def set_agent_models(models):
-    cfg = json.loads(saved_cfg); cfg["agent_models"] = models; cfg_path.write_text(json.dumps(cfg, indent=2))
+    set_models(agent_models=models)
 
 
 rs = {a: f.job("model", a, ok=False) for a in PIPELINE}
@@ -234,7 +246,7 @@ check("no agent_models: job model prints nothing and exits 0 for each of the fou
 
 set_agent_models({"intake": "fable", "builder": "sonnet"})
 rs = {a: f.job("model", a, ok=False) for a in PIPELINE}
-check("an agent agent_models lists gets its model",
+check("an agent agent_models lists gets its target's model",
       rs["builder"].stdout == "sonnet\n" and rs["intake"].stdout == "fable\n"
       and rs["builder"].returncode == 0 and rs["intake"].returncode == 0,
       {a: (r.returncode, r.stdout, r.stderr) for a, r in rs.items()})
@@ -252,58 +264,65 @@ check("a reviewer key in agent_models doesn't change the reviewers' models",
       f.state(j7)["agents"]["reviewers"] == {"code": "sonnet"}, f.state(j7)["agents"])
 
 for name, models in (('"builder": ""', {"builder": ""}), ('"builder": 5', {"builder": 5}),
-                     ('"builder": null', {"builder": None}), ('"agent_models": []', [])):
+                     ('"builder": null', {"builder": None}), ('"agent_models": []', []),
+                     ("a name with no target", {"builder": "gpt"}),
+                     ("an object", {"builder": {"model": "opus", "effort": "high"}})):
     set_agent_models(models)
-    r = f.job("model", "builder", ok=False)
-    check(f"agent_models with {name} is an error",
-          r.returncode != 0 and r.stdout == "" and "agent_models" in r.stderr
-          and (not isinstance(models, dict) or "builder" in r.stderr), (r.returncode, r.stdout, r.stderr))
+    for cmd in ("model", "effort"):
+        r = f.job(cmd, "builder", ok=False)
+        check(f"agent_models with {name} is an error from job {cmd}",
+              r.returncode != 0 and r.stdout == "" and "cc-config.json agent_models" in r.stderr
+              and len(r.stderr.splitlines()) == 1 and (not isinstance(models, dict) or "builder" in r.stderr)
+              and ("no target" not in name or ('"gpt"' in r.stderr and "opus, sonnet" in r.stderr))
+              and ("object" not in name or "not an object" in r.stderr), (r.returncode, r.stdout, r.stderr))
 cfg_path.write_text(saved_cfg)
 
 r = f.job("model", "reviewer-code", ok=False)
 check("job model refuses a reviewer and names the four agents",
       r.returncode != 0 and all(a in r.stderr for a in PIPELINE) and "review_routing" in r.stderr, r.stderr)
 
-# ---- Agent effort ----------------------------------------------------------
+# ---- Targets Claude Code can start -----------------------------------------
 LEVELS = "low, medium, high, xhigh, max"
+for name, target, words in (
+        ("another provider", {"providerInstanceId": "codex", "model": "opus"}, ['"claudeCode"', '"codex"']),
+        ("a full model ID", {"providerInstanceId": "claudeCode", "model": "claude-opus-5-6"}, ["fable, opus, sonnet, haiku", '"claude-opus-5-6"']),
+        ("an effort that isn't one", {"providerInstanceId": "claudeCode", "model": "opus", "options": {"effort": "extreme"}}, [LEVELS, '"extreme"']),
+        ("an effort that isn't text", {"providerInstanceId": "claudeCode", "model": "opus", "options": {"effort": 5}}, ["options"]),
+        ("an option that isn't effort", {"providerInstanceId": "claudeCode", "model": "opus", "options": {"reasoningEffort": "high"}}, ['"reasoningEffort"', "only effort"]),
+        ("no model", {"providerInstanceId": "claudeCode"}, ["needs a model"]),
+        ("an unknown key", {"providerInstanceId": "claudeCode", "model": "opus", "speed": "fast"}, ['"speed"']),
+        ("a name for a value", "opus", ["must be an object"])):
+    set_models(model_targets=dict(json.loads(saved_cfg)["model_targets"], odd=target))
+    for cmd in ("model", "effort"):
+        r = f.job(cmd, "builder", ok=False)
+        check(f"a target with {name} is an error from job {cmd}, though no entry names it",
+              r.returncode != 0 and r.stdout == "" and "cc-config.json model_targets: odd" in r.stderr
+              and len(r.stderr.splitlines()) == 1 and all(w in r.stderr for w in words), (r.returncode, r.stdout, r.stderr))
+set_models(model_targets=[])
+r = f.job("model", "builder", ok=False)
+check("model_targets that isn't an object is an error", r.returncode != 0 and "model_targets must be an object" in r.stderr, r.stderr)
+cfg_path.write_text(saved_cfg)
 
+# ---- Agent effort ----------------------------------------------------------
 rs = {a: f.job("effort", a, ok=False) for a in PIPELINE}
 check("no agent_models: job effort prints nothing and exits 0 for each of the four agents",
       all(r.returncode == 0 and r.stdout == "" and r.stderr == "" for r in rs.values()),
       {a: (r.returncode, r.stdout, r.stderr) for a, r in rs.items()})
 
-set_agent_models({"builder": {"model": "opus", "effort": "xhigh"}, "intake": {"effort": "high"}})
+set_agent_models({"builder": "opus-xhigh", "intake": "fable"})
 ms = {a: f.job("model", a, ok=False) for a in PIPELINE}
 es = {a: f.job("effort", a, ok=False) for a in PIPELINE}
-check("an object entry gives job model its model and job effort its effort",
+check("a target with an effort gives job model its model and job effort its effort",
       ms["builder"].stdout == "opus\n" and es["builder"].stdout == "xhigh\n", (ms["builder"].stdout, es["builder"].stdout))
-check("an object entry with only effort keeps the frontmatter model and sets the effort",
-      ms["intake"].stdout == "" and es["intake"].stdout == "high\n", (ms["intake"].stdout, es["intake"].stdout))
+check("a target without one sets the model and no effort",
+      ms["intake"].stdout == "fable\n" and es["intake"].stdout == "", (ms["intake"].stdout, es["intake"].stdout))
 check("job effort for an agent agent_models doesn't list prints nothing",
       es["approver"].stdout == "" and es["spec-writer"].stdout == "", (es["approver"].stdout, es["spec-writer"].stdout))
-check("job model and job effort exit 0 with object entries, without warnings",
+check("job model and job effort exit 0, without warnings",
       all(r.returncode == 0 and r.stderr == "" for r in [*ms.values(), *es.values()]),
       {a: (ms[a].returncode, ms[a].stderr, es[a].returncode, es[a].stderr) for a in PIPELINE})
 
-set_agent_models({"builder": "opus", "intake": {"model": "fable"}})
-es = {a: f.job("effort", a, ok=False) for a in PIPELINE}
-check("a plain string entry, an object without effort and an unlisted agent set no effort",
-      all(r.returncode == 0 and r.stdout == "" for r in es.values()) and f.job("model", "intake").stdout == "fable\n",
-      {a: (r.returncode, r.stdout, r.stderr) for a, r in es.items()})
-
-for name, models in (('"effort": "extreme"', {"builder": {"model": "opus", "effort": "extreme"}}),
-                     ('"effort": 5', {"builder": {"effort": 5}}),
-                     ('an unknown key', {"builder": {"model": "opus", "speed": "fast"}}),
-                     ('{}', {"builder": {}})):
-    set_agent_models(models)
-    for cmd in ("model", "effort"):
-        r = f.job(cmd, "builder", ok=False)
-        check(f"agent_models builder with {name} is an error from job {cmd}",
-              r.returncode != 0 and r.stdout == "" and "agent_models" in r.stderr and "builder" in r.stderr
-              and len(r.stderr.splitlines()) == 1 and ("effort" not in name or LEVELS in r.stderr)
-              and ("unknown" not in name or "speed" in r.stderr), (r.returncode, r.stdout, r.stderr))
-
-set_agent_models({"reviewer-code": {"model": "opus", "effort": "high"}})
+set_agent_models({"reviewer-code": "opus-high"})
 r = f.job("effort", "builder", ok=False)
 check("a reviewer key in agent_models is ignored with a warning by job effort too",
       r.returncode == 0 and r.stdout == "" and "job: warning:" in r.stderr and "reviewer-code is ignored" in r.stderr,
@@ -322,48 +341,78 @@ def set_routing(routing=None, surfaces=None):
     cfg_path.write_text(json.dumps(cfg, indent=2))
 
 
-set_routing({"medium": {"code": {"model": "opus", "effort": "high"}, "silent-failures": "sonnet"}})
+set_routing({"medium": {"code": "opus-high", "silent-failures": "sonnet"}})
 j9, out = accept("39", "medium", "none")
 a = f.state(j9)["agents"]
-check("route records models as strings and the effort of the reviewers whose entry sets one",
+check("route records models as strings and the effort of the reviewers whose target sets one",
       a["reviewers"] == {"code": "opus", "silent-failures": "sonnet"} and a["effort"] == {"code": "high"}, a)
 check("route prints the effort after the model, before (advisory)",
       "code opus (high effort)," in out and "silent-failures sonnet (advisory)" in out and out.count("effort") == 1, out)
 
-set_routing({"low": {"code": {"model": "sonnet"}}})
+set_routing({"low": {"code": "sonnet"}})
 j10, out = accept("40", "low", "none")
-check("object entries without effort record no effort key at all",
+check("targets without effort record no effort key at all, and a native job no kind",
       f.state(j10)["agents"] == {"reviewers": {"code": "sonnet"}} and "effort" not in out, (f.state(j10)["agents"], out))
 
-set_routing({"high": {"code": {"model": "opus", "effort": "high"}, "silent-failures": "sonnet"}},
+set_routing({"high": {"code": "opus-high", "silent-failures": "sonnet"}},
             {"security": {"security": "opus", "code": "sonnet"}})
 j11, _ = accept("41", "high", "security")
 a = f.state(j11)["agents"]
 check("a surface entry without effort replaces a risk entry with one, leaving the reviewer no effort",
       a["reviewers"]["code"] == "sonnet" and "code" not in a.get("effort", {}) and "effort" not in a, a)
 
-set_routing({"high": {"code": {"model": "opus", "effort": "high"}, "silent-failures": "sonnet"}},
-            {"security": {"security": {"model": "opus", "effort": "max"}, "code": {"model": "sonnet", "effort": "low"}}})
+set_routing({"high": {"code": "opus-high", "silent-failures": "sonnet"}},
+            {"security": {"security": "opus-max", "code": "sonnet-low"}})
 j12, out = accept("42", "high", "security")
 a = f.state(j12)["agents"]
 check("a surface entry with effort sets it, replacing the risk entry's",
       a["reviewers"] == {"code": "sonnet", "silent-failures": "sonnet", "security": "opus"}
       and a["effort"] == {"code": "low", "security": "max"} and "security opus (max effort)" in out, (a, out))
 
-for issue, routing, surfaces, section, key in (("43", {"low": {"code": {"model": "sonnet", "effort": "extreme"}}}, None,
-                                                "review_routing", "low.code"),
-                                               ("44", None, {"db": {"db": {"effort": "high"}}}, "surface_reviewers", "db.db")):
+issues = iter(("43", "44", "50", "51"))
+for routing, surfaces, section, key, words in (
+        ({"low": {"code": {"model": "sonnet", "effort": "high"}}}, None, "review_routing", "low.code", ["not an object"]),
+        ({"high": {"code": "gpt"}}, None, "review_routing", "high.code", ['"gpt"', "model_targets"]),
+        (None, {"db": {"db": {"effort": "high"}}}, "surface_reviewers", "db.db", ["not an object"]),
+        (None, {"ui": {"ux": "sol"}}, "surface_reviewers", "ui.ux", ['"sol"', "cc-config.json model_targets"])):
     set_routing(routing, surfaces)
-    jid = f.job("create", issue).stdout.strip()
+    jid = f.job("create", next(issues)).stdout.strip()
     (f.dir(jid) / "intake.md").write_text("DECISION: ACCEPT\nRISK: low\nSURFACES: none\nRESCOPED: no\nDELIVERABLE: code\n\n"
                                           "## Summary\n- ok\n\n## Scope\nDo it.\n")
     r = f.bin("route", jid, ok=False)
-    check(f"a bad {section} entry makes route fail with one line naming {key}, and records nothing",
+    check(f"a bad {section} entry ({key}) makes route fail with one line naming it, though the job isn't routed there, "
+          "and records nothing",
           r.returncode != 0 and r.stderr.startswith("route:") and len(r.stderr.splitlines()) == 1
-          and section in r.stderr and key in r.stderr and "Traceback" not in r.stderr
-          and ("effort" not in str(routing) or LEVELS in r.stderr) and not f.state(jid)["agents"],
+          and f"cc-config.json {section}" in r.stderr and key in r.stderr and "Traceback" not in r.stderr
+          and all(w in r.stderr for w in words) and not f.state(jid)["agents"],
           (r.returncode, r.stderr, f.state(jid)["agents"]))
 cfg_path.write_text(saved_cfg)
+
+# ---- The files a run reads -------------------------------------------------
+cfg_path.unlink()
+r, r2 = f.job("model", "builder", ok=False), f.bin("route", jid, ok=False)
+check("a native run without cc-config.json is refused, by job and by route, in one line that names the file",
+      all(x.returncode != 0 and "factory/cc-config.json is missing" in x.stderr and len(x.stderr.splitlines()) == 1 for x in (r, r2))
+      and not f.state(jid)["agents"], (r.stderr, r2.stderr))
+cfg_path.write_text(saved_cfg)
+check("a native run reads no t3-config.json: there is none here", not (f.repo / "factory/t3-config.json").exists()
+      and f.job("model", "builder", ok=False).returncode == 0)
+
+# A config.json from before the model settings had their own files.
+saved_main = main_path.read_text()
+OLD = {"agent_models": {"builder": "opus"}, "review_routing": cfg["review_routing"], "surface_reviewers": cfg["surface_reviewers"],
+       "advisory_reviewers": ["db"], "t3_targets": {}, "t3_default_reviewer": "sol", "t3_role_needs": {}}
+for key, value in OLD.items():
+    main_path.write_text(json.dumps(dict(json.loads(saved_main), **{key: value}), indent=2))
+    r, r2 = f.job("summary", ok=False), f.bin("route", jid, ok=False)
+    check(f"a config.json that still holds {key} is refused by job and by route, naming it and where it goes",
+          all(x.returncode != 0 and f"- {key} → " in x.stderr and "INSTALL.md" in x.stderr and "Traceback" not in x.stderr
+              and not any(f"- {k} → " in x.stderr for k in OLD if k != key) for x in (r, r2))
+          and ("t3-config.json" if key.startswith("t3_t") or key == "t3_role_needs" else "removed" if key.startswith("t3_") else "cc-config.json")
+          in r.stderr and not f.state(jid)["agents"], (r.stderr, r2.stderr))
+main_path.write_text(json.dumps(dict(json.loads(saved_main), execution="native"), indent=2))
+check("execution stays in config.json", f.job("summary", ok=False).returncode == 0)
+main_path.write_text(saved_main)
 
 no_model = [a for a in PIPELINE if "\nmodel:" not in (agents / f"{a}.md").read_text().split("---")[1]]
 check("the four agents' frontmatter names a default model", not no_model, no_model)

@@ -30,6 +30,7 @@ CATALOG = {
          "constraints": ["Provider instance is disabled."]}],
     "features": {"appOwnedSubagents": True, "asyncPolling": True, "cancellation": True, "threadManagement": True}}
 
+MODEL_KEYS = ("model_targets", "agent_models", "review_routing", "surface_reviewers", "advisory_reviewers", "t3_role_needs")
 TARGETS = {
     "opus": {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "high"}},
     "sol": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "medium"}},
@@ -46,12 +47,20 @@ class T3Factory(Factory):
     """A factory on GitHub (fake `gh`) in git mode, driven as one T3 thread or another."""
 
     def __init__(self, name, issues, patch=lambda c: None):
+        """patch: changes config.json and t3-config.json, as `set_config` does."""
         def cfg(c):
             c["tracker"] = {"type": "github"}; c["codehost"] = {"type": "git"}; c["concurrency"] = 20
-            c["t3_targets"] = copy.deepcopy(TARGETS)
-            c["t3_default_reviewer"] = "sol"
-            c["agent_models"] = {a: {"t3": "opus"} for a in ("intake", "spec-writer", "builder", "approver")}
-            patch(c)
+            # The T3 run's own model config: the tables a native run has, every reviewer on `sol`.
+            native = json.loads((self.repo / "factory/cc-config.json").read_text(encoding="utf-8"))
+            on_sol = lambda table: {name: {r: "sol" for r in entries} for name, entries in table.items()}
+            both = dict(c, model_targets=copy.deepcopy(TARGETS),
+                        agent_models={a: "opus" for a in ("intake", "spec-writer", "builder", "approver")},
+                        review_routing=on_sol(native["review_routing"]), surface_reviewers=on_sol(native["surface_reviewers"]),
+                        advisory_reviewers=native["advisory_reviewers"])
+            patch(both)
+            c.clear(); c.update({k: v for k, v in both.items() if k not in MODEL_KEYS})
+            (self.repo / "factory/t3-config.json").write_text(
+                json.dumps({k: v for k, v in both.items() if k in MODEL_KEYS}, indent=2), encoding="utf-8")
         gh = workdir(f"fake-gh-{name}")
         self.gstate, self.glog = gh / "gh_state.json", gh / "gh_log.jsonl"
         self.gstate.write_text(json.dumps({"issues": {str(n): {
@@ -63,6 +72,7 @@ class T3Factory(Factory):
         for k in ("CLAUDE_CODE_SESSION_ID", "T3CODE_THREAD_ID"):  # the suite's to set, never the caller's
             self.env.pop(k, None)
         self.config = self.repo / "factory/config.json"
+        self.models = self.repo / "factory/t3-config.json"
         self.lease = self.repo / "factory/jobs/lease.json"
 
     def act(self, thread, *args, stdin="", claude=None, **env):
@@ -78,9 +88,18 @@ class T3Factory(Factory):
                               encoding="utf-8", env=e, timeout=120)
 
     def set_config(self, change):
-        c = json.loads(self.config.read_text(encoding="utf-8"))
+        """Change config.json and t3-config.json, seen as one object: each key goes back to its own file."""
+        c = {**json.loads(self.config.read_text(encoding="utf-8")), **json.loads(self.models.read_text(encoding="utf-8"))}
         change(c)
-        self.config.write_text(json.dumps(c, indent=2), encoding="utf-8")
+        self.config.write_text(json.dumps({k: v for k, v in c.items() if k not in MODEL_KEYS}, indent=2), encoding="utf-8")
+        self.models.write_text(json.dumps({k: v for k, v in c.items() if k in MODEL_KEYS}, indent=2), encoding="utf-8")
+
+    def snapshot(self):
+        """config.json and t3-config.json as they are, for `restore`."""
+        return self.config.read_text(encoding="utf-8"), self.models.read_text(encoding="utf-8")
+
+    def restore(self, saved):
+        self.config.write_text(saved[0], encoding="utf-8"); self.models.write_text(saved[1], encoding="utf-8")
 
     def start(self, thread=COORD, claude=None, data=None):
         """Take the lease for a T3 run and hand over the catalog."""
@@ -91,12 +110,12 @@ class T3Factory(Factory):
         return r.stdout
 
     def accept(self, issue, risk="low", surfaces="none", deliverable="code", ok=True):
-        """create → an ACCEPTing intake.md → route, as a person's terminal would."""
+        """create → an ACCEPTing intake.md → route for a T3 run, as a person's terminal would."""
         jid = self.job("create", issue).stdout.strip()
         (self.dir(jid) / "intake.md").write_text(
             f"DECISION: ACCEPT\nRISK: {risk}\nSURFACES: {surfaces}\nRESCOPED: no\nDELIVERABLE: {deliverable}\n\n"
             "## Summary\n- ok\n\n## Scope\nDo it.\n", encoding="utf-8")
-        return jid, self.bin("route", jid, ok=ok)
+        return jid, self.bin("route", jid, "--t3", ok=ok)
 
 
 class Child:

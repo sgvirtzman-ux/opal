@@ -204,7 +204,8 @@ the `factory-t3` skill:
 Give feedback, or approve a spec, in the same thread in plain words. When a
 child task waits for an approval or an answer, give it in that child's thread.
 
-`/factory run` uses Claude Code's own agents even when T3 targets are set. To
+`/factory run` uses Claude Code's own agents even when `factory/t3-config.json`
+is there. To
 make it stop and point at T3 Code instead, set `"execution": "t3"` in
 `factory/config.json`. [`docs/t3-code.md`](docs/t3-code.md) lists what each role
 may do in a T3 run.
@@ -262,7 +263,8 @@ in the T3 Code thread, do.
     approver.md               opus     APPROVE or ESCALATE
 .agents/skills/factory-t3/    points Codex and others at the factory-t3 skill
 factory/
-  config.json                 concurrency, rounds, labels, review_routing, protected paths, prices
+  config.json                 concurrency, rounds, labels, protected paths, prices
+  cc-config.json              which model runs each role, for Claude Code's own agents
   checks.sh                   your repo's checks (the installer fills it in)
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
@@ -294,13 +296,15 @@ DESIGN.md                     how it works and why
 ```
 
 [`DESIGN.md`](DESIGN.md) explains each decision. "routed" means the model comes
-from `factory/config.json`: `review_routing` picks the code and silent-failure
+from `factory/cc-config.json`: `review_routing` picks the code and silent-failure
 reviewers' per risk, and `surface_reviewers` picks the UX, UI, security and db
 reviewers'. The `fable` and `opus` shown for intake, spec-writer, builder and
 approver are their frontmatter defaults, which `agent_models` in
-`factory/config.json` can override. Any of these entries can also set the
-agent's effort level (`{"model": "opus", "effort": "high"}`), which needs
-Claude Code 2.1.329 or later. Reviewers in `advisory_reviewers` are on trial: they review every
+`factory/cc-config.json` can override. Each entry names a target in that
+file's `model_targets`: a model and, if you set one, an effort level
+(`"opus-high": { "providerInstanceId": "claudeCode", "model": "opus", "options": { "effort": "high" } }`), which needs
+Claude Code 2.1.329 or later. A run through T3 Code reads
+`factory/t3-config.json` instead, which has the same keys. Reviewers in `advisory_reviewers` are on trial: they review every
 round, but their CHANGES don't send a job back or block approval, and the
 approver records whether each of their findings held up. Take a reviewer off
 that list to give it a veto.

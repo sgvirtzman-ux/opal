@@ -26,8 +26,8 @@ skim a job on the dashboard and read the detail only where it matters.
 | Deliverables | `factory/lib/deliverables.py` | Files a job hands over instead of, or as well as, code: SQL scripts and data the team runs by hand. |
 | Patches | `factory/lib/patches.py` | The diffs kept in a job's folder: what each round was judged on, and what landed. |
 | Orchestrator | `.claude/skills/factory/SKILL.md` | The session that runs `/factory`. Starts jobs, spawns agents, calls the scripts. Writes nothing itself. |
-| T3 coordinator | `.claude/skills/factory-t3/SKILL.md`, `factory/lib/t3.py` | The same steps with each agent as a T3 Code child task, on the provider and model `config.json` gives its role. |
-| Routing | `factory/lib/routing.py` | Which model, effort and T3 target each role gets. |
+| T3 coordinator | `.claude/skills/factory-t3/SKILL.md`, `factory/lib/t3.py` | The same steps with each agent as a T3 Code child task, on the provider and model `t3-config.json` gives its role. |
+| Routing | `factory/lib/routing.py` | Which model each role gets: `cc-config.json` for Claude Code's own agents, `t3-config.json` for T3 Code child tasks. |
 | Agents | `.claude/agents/*.md` | One file per role. Each reads files, writes exactly one file, and replies with one line. |
 | State | `factory/jobs/<job-id>/` | `job.json`, its history in `events.jsonl`, plus every agent's file. Gitignored, local to the machine running the factory. |
 | Spine | `factory/bin/job`, `gate`, `route` | Deterministic. `job` is the only writer of `job.json` and refuses illegal moves. |
@@ -49,7 +49,7 @@ reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → 
 approver (opus*)   → APPROVE: sync origin/main, gate, then gh pr merge (github)
                               or push and hand the branch to the team (git)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
-* frontmatter default; config.json agent_models overrides it (and can set effort)
+* frontmatter default; cc-config.json agent_models overrides it (and can set effort)
 ```
 
 `stage` in `job.json` is one of `intake`, `needs-info`, `spec`,
@@ -299,18 +299,52 @@ A job that delivers files (`files` or `both`) always gets the `db` surface
 against live data.
 
 Intake, spec-writer, builder and approver run on their frontmatter model
-(Fable for intake, Opus for the rest) unless `config.json` `agent_models`
-names another; an agent it doesn't list keeps its frontmatter model. The
+(Fable for intake, Opus for the rest) unless `cc-config.json` `agent_models`
+names a target for it; an agent it doesn't list keeps its frontmatter model. The
 orchestrator asks `factory/bin/job model <agent>` before each spawn. A
 reviewer key in `agent_models` is ignored with a warning: reviewers' models
 come from `review_routing` and `surface_reviewers`.
 
-The same entries set effort. An entry can be `{"model": ..., "effort": ...}`
-instead of a model name, with `effort` one of `low`, `medium`, `high`, `xhigh`
-and `max`; in `agent_models` the `model` can be left out to keep the
-frontmatter model. The orchestrator asks `factory/bin/job effort <agent>`
+**Model settings live apart from `config.json`, in one file per kind of
+run.** `cc-config.json` is read by a run on Claude Code's own agents,
+`t3-config.json` by a run through T3 Code, and neither run reads the other's.
+Both have the same keys. `model_targets` names the targets, each
+`{"providerInstanceId", "model", "options"}`, and every entry of
+`agent_models`, `review_routing` and `surface_reviewers` is the name of a
+target in the same file. One file used to hold both kinds, with a native
+model, an effort and a T3 target side by side in each entry, and a default
+for the reviewers that named no T3 target; two files with one shape are
+easier to read, and each can be checked whole. In `cc-config.json` a target's
+provider is `claudeCode`, its model one of Claude Code's short names (the
+Agent tool can't pin a version, so a full model ID would promise what no run
+delivers), and its only option `effort`. A `config.json` that still holds the
+old keys is refused, naming each one and where it goes: reading both layouts
+would keep the old parsing alive for good.
+
+The kind of a run is its lease's. With no lease, as when a person routes a job
+by hand, it is the kind `config.json` `execution` makes a run by default, and
+`route --native` or `--t3` names it outright.
+
+**A routed job belongs to the kind of run that routed it.** The two files may
+give the same job different reviewers and advisory lists, so a job holds one
+kind's routing, not both: a T3 run's has `agents.kind` `t3` and its resolved
+targets in `agents.t3`; a native run's has neither, as before. A run of the
+other kind starts none of the job's agents and says why. `factory/bin/route
+<job>` under that run's lease moves the job: its reviewers become the ones
+that run's file gives, which is logged as a `rerouted` event with the
+reviewers before and after. A move is refused while an agent of the job is at
+work, and only ever happens on that command, so a job's reviewers never change
+under it. Earlier rounds' verdicts stay; the next round uses the new
+reviewers, and the builder starts afresh, since a session of one kind can't be
+resumed in the other. In intake, which ends with a routing, either kind may
+work on a job. A job routed before the files were split holds native models
+and, for the reviewers that had one, T3 targets: it is a native run's, and a
+T3 run's too when every reviewer has a target.
+
+A target sets effort. `effort` is one of `low`, `medium`, `high`, `xhigh`
+and `max`. The orchestrator asks `factory/bin/job effort <agent>`
 before each spawn of the four pipeline agents. For reviewers, `route` records
-the effort of each reviewer whose entry sets one in `job.json` `agents.effort`,
+the effort of each reviewer whose target sets one in `job.json` `agents.effort`,
 beside the models in `agents.reviewers`, and a surface entry replaces the risk
 entry for the same reviewer whole. No effort means Claude Code's default.
 Effort is passed only on a fresh spawn: a builder resumed with `SendMessage`
@@ -526,8 +560,9 @@ and deleted. So `factory/bin/job` saves these in `job.json`:
   `agent`, `round` and `t`; the `model` and `effort` the factory resolved
   (`agent_models`, or the routing in `job.json` `agents` for a reviewer), `null`
   when the frontmatter or Claude Code's default decides; `agent_sha256`,
-  `config_sha256` and `skill_sha256`, the hashes of the agent's file,
-  `config.json` and `SKILL.md`; and `factory_commit`, the commit checked out in
+  `config_sha256`, `models_sha256` and `skill_sha256`, the hashes of the agent's file,
+  `config.json`, the model config of the run's kind (`cc-config.json` or
+  `t3-config.json`; a record from before they existed has no such hash) and `SKILL.md`; and `factory_commit`, the commit checked out in
   the folder that holds `factory/`, with `factory_dirty` `true` when any of the
   three files isn't as that commit has it. In a local install no commit has
   them, so it is always `true`, and the hashes say what ran. A workspace folder that isn't a git
@@ -684,7 +719,7 @@ network, so it installs by copying files like everything else.
 **Each job keeps an event log.** `job.json` holds only where a job stands now,
 so `factory/bin/job`'s `save()`, its only writer, also appends what each save
 changed to `factory/jobs/<job-id>/events.jsonl`, one compact JSON line per
-event, after the new `job.json` is in place: `created`, `baseline`, `spawn`,
+event, after the new `job.json` is in place: `created`, `baseline`, `rerouted`, `spawn`,
 `gate`, `verdict`, `pr`, `stage`, `reverted` and `outcome`. Every line has `v`
 (1), `t` (UTC, milliseconds), `job`, `event`, and the job's `stage`, `round`
 and `cost_usd` after it. A `stage` line to `needs-human` names its `cause`
@@ -693,7 +728,9 @@ and `cost_usd` after it. A `stage` line to `needs-human` names its `cause`
 feedback, or back to `spec` for a held spec, names the `feedback` file; one to
 `parked` has its `reason` (`ticket closed` or `label removed`); the one from
 `intake` to `spec` has the `base_sha`, and the `created` line the `intake_sha`,
-as in `job.json`; a `spawn` line has the fields of its `provenance` record; an
+as in `job.json`; a `spawn` line has the fields of its `provenance` record; a
+`rerouted` line, for a job moved to the other kind of run, has the `kind`,
+`reviewers` and `advisory` list it moved `from` and `to`; an
 `outcome` line, one each time the label changes, has the `label` and its
 `source`; a `reverted` line has the `sha`; `merged` or `delivered` marked by
 hand has `manual: true`. Lines hold ids, fixed values, numbers, the issue title
@@ -728,7 +765,7 @@ unless `property` names another) holding this JSON:
 | `repo` | the workspace repo the job builds in, or null |
 | `kind` | `code`, `files` or `both` |
 | `stage`, `round`, `round_limit` | from `job.json` |
-| `risk` | intake's risk if it's a key of `review_routing`, otherwise null |
+| `risk` | intake's risk if it's a key of `review_routing` in the model config that routed the job, otherwise null |
 | `surfaces` | intake's surfaces that are keys of `surface_reviewers`; `[]` when none |
 | `gate` | `PASS`, `FAIL` or null |
 | `reviews` | routed reviewer → `PASS`, `CHANGES`, `pending` or `invalid` |

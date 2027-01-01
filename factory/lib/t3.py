@@ -194,16 +194,16 @@ def valid_first_line(agent, line):
 
 def needs(config, agent):
     """What the child checks it has before it starts: {"cli": [...], "skills": [...], "mcp": [...]}. The role's own
-    needs, and what config.json `t3_role_needs` adds for this project."""
+    needs, and what t3-config.json `t3_role_needs` adds for this project. config: that file's content."""
     extra = config.get("t3_role_needs", {})
     if not isinstance(extra, dict):
-        raise T3Error("config.json t3_role_needs must be an object of roles")
+        raise T3Error("t3-config.json t3_role_needs must be an object of roles")
     mine = extra.get(agent, {})
     if not isinstance(mine, dict) or not all(k in ("cli", "skills", "mcp") and isinstance(v, list)
                                              and all(isinstance(x, str) and x.strip() for x in v) for k, v in mine.items()):
-        raise T3Error(f"config.json t3_role_needs: {agent} must be an object of lists of names: cli, skills and mcp")
+        raise T3Error(f"t3-config.json t3_role_needs: {agent} must be an object of lists of names: cli, skills and mcp")
     if agent == "intake" and mine:
-        raise T3Error("config.json t3_role_needs: intake can't be given tools: it reads untrusted tickets")
+        raise T3Error("t3-config.json t3_role_needs: intake can't be given tools: it reads untrusted tickets")
     # Not git: checking the branch and commit, which every such brief asks first, already shows it works.
     return {"cli": [c for c in dict.fromkeys(role(agent)["cli"] + mine.get("cli", [])) if c != "git"], "skills": mine.get("skills", []),
             "mcp": mine.get("mcp", [])}
@@ -367,9 +367,9 @@ def job_files(folder):
 
 
 def factory_files(root):
-    """One hash of the factory's own files: scripts, config.json, role files and skills."""
+    """One hash of the factory's own files: scripts, config.json and the model configs, role files and skills."""
     total = hashlib.sha256()
-    for top in ("factory/bin", "factory/lib", "factory/config.json", "factory/checks.sh", "factory/checks",
+    for top in ("factory/bin", "factory/lib", "factory/config.json", "factory/cc-config.json", "factory/t3-config.json", "factory/checks.sh", "factory/checks",
                 ".claude/agents", ".claude/skills", ".agents/skills"):
         base = Path(root) / top
         for path in sorted(base.rglob("*")) if base.is_dir() else [base]:

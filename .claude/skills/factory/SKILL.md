@@ -48,7 +48,7 @@ approver (opus*)   → APPROVE: sync origin/<base>, gate, then merge the PR (git
                               or push the branch and hand it off (git)
                               or, with deliverable files, put them on the ticket and hand off
                      ESCALATE: decision on the PR (github) or the issue, label factory:needs-human
-* frontmatter default; config.json agent_models overrides it (and can set effort)
+* frontmatter default; cc-config.json agent_models overrides it (and can set effort)
 ```
 
 A job delivers `code` (a branch and a PR), `files` (SQL scripts or data the
@@ -73,7 +73,8 @@ own checkouts stay the user's: you and the agents never change them except
 through the scripts. `factory/jobs/` is runtime state.
 
 ```
-<root>/factory/config.json                     concurrency, rounds, labels, review_routing, prices
+<root>/factory/config.json                     concurrency, rounds, labels, prices
+<root>/factory/cc-config.json                  which model runs each role: model_targets, agent_models, review_routing
 <root>/factory/checks.sh                       the repo's checks; the gate runs them
 <root>/factory/checks/<repo>.sh                in a workspace, each repo's checks
 <root>/factory/bin/job                         the only writer of job.json
@@ -150,7 +151,7 @@ and another session may take the lease over.
 Spawn every agent with the Agent tool, in the background, with
 `subagent_type` set to the agent's name. Pass `model` from `job.json`
 `agents` for the reviewers, every time: their frontmatter names none, so
-`config.json` `review_routing` is the only place their model is set. Before every
+`cc-config.json` `review_routing` is the only place their model is set. Before every
 spawn of intake, spec-writer, builder or approver (a new builder in a later
 round or session, intake again after needs-info, and any respawn on resume
 too), run `factory/bin/job model <agent>`. If it prints a model, pass it as
@@ -177,7 +178,14 @@ Right before every fresh spawn, reviewers and respawns included, also run
 records the model, effort, prompt and config the agent runs with, and prints
 nothing. Don't run it before a `SendMessage`: a resumed agent keeps what it was
 spawned with. If it exits non-zero, tell the user the message as a warning and
-spawn the agent all the same.
+spawn the agent all the same, with one exception. When the message says the
+job was routed by a T3 run, don't spawn the agent: the job belongs to a run
+through T3 Code, with the reviewers `t3-config.json` gave it. Stop that job,
+tell the user the message, and carry on with the other jobs. Run
+`factory/bin/route <id>` for such a job only when the user asks to move it to
+this run, never on your own: it replaces the job's reviewers with the ones
+`cc-config.json` gives. After a move, spawn a new builder for the job's next
+round; don't resume one.
 
 Every prompt starts with the job's header: the line `factory/bin/job header
 <id>` prints, copied exactly. It names the job folder, the workspace, the repo,
@@ -300,7 +308,7 @@ runs out.
 decision:
 
 - `ACCEPT`: run `factory/bin/route <id>`. If it exits non-zero (a bad
-  `review_routing` or `surface_reviewers` entry, for example), don't advance
+  `review_routing` or `surface_reviewers` entry in `cc-config.json`, for example), don't advance
   the job: stop that job and tell the user route's message. Otherwise run
   `factory/bin/job advance <id> spec`
   (in a workspace it places the job in intake's `REPO`, or the label's; then it

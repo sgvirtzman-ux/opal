@@ -13,7 +13,7 @@ check = Checks()
 
 
 def cfg(c):
-    c["agent_models"]["builder"] = {"t3": "sol-deep"}
+    c["agent_models"]["builder"] = "sol-deep"
     c["max_rounds"] = 3; c["checks_lock_timeout_minutes"] = 0.01; c["t3_max_tasks"] = 30
 f = T3Factory("t3-builder", range(1, 30), cfg)
 (f.repo / "factory/checks.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\ntest ! -e broken.txt\n", encoding="utf-8")
@@ -97,7 +97,7 @@ def review(jid, word, thread=COORD):
 
 
 commits = lambda jid: int(f.git("rev-list", "--count", "origin/main..HEAD", cwd=tree(jid)))
-early = {n: to_build(str(n), "files" if n == 8 else "code") for n in range(1, 11)}
+early = {n: to_build(str(n), "files" if n == 8 else "code") for n in range(1, 12)}
 f.start()
 
 # ---- Build, a failing gate, CHANGES, and back -------------------------------------------------------
@@ -212,6 +212,17 @@ with open(f.dir(j) / "checks.lock", "w") as lock:
     g = f.bin("gate", j, ok=False)
 check("a busy gate decides nothing, and is asked for again", "GATE: BUSY" in g.stdout and next_(j) == [f"RUN factory/bin/gate {j}"], said(g))
 check("then it passes", do(j) == ["DISPATCH reviewer-code"])
+
+# ---- A job that moved to a native run and back ---------------------------------------------------------------------
+j = early[11]; b = Go(j, "builder"); b.build({"broken.txt": None})
+check("a failed gate would go back to the builder's own thread", do(j) == ["DISPATCH builder"])
+f.act(COORD, "lease", "release"); f.act(None, "lease", "take", "--no-watch", "--native", claude="s1")
+r = f.bin("route", j); f.act(None, "lease", "release", claude="s1"); f.start()
+check("moved to a native run, it is no longer this run's", "moved to a native run" in r.stdout and next_(j)[0].startswith(f"STOP {j} was routed by a native run"), (said(r), next_(j)))
+r = f.bin("route", j); b2 = Go(j, "builder")
+check("moved back, its builder starts afresh, with all the last one left", "moved to a T3 run" in r.stdout and not b2.follow and b2.thread != b.thread
+      and "round-1/checks.md" in b2.brief and "1 commit(s) already" in b2.brief, (said(r), b2.call))
+b2.build({"more.txt": None})
 f.act(COORD, "lease", "release")
 
 # ---- One ticket, two coordinators, from intake to handoff ----------------------------------------------------------------

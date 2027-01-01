@@ -9,24 +9,37 @@ exit 1
 '''
 __doc__ = """Map intake's risk and surfaces to the job's agent set.
 
-Usage: route <job-id>
+Usage: route <job-id> [--native|--t3]
 
 Reads `risk`, `surfaces` and `deliverable` from intake.md (through job.json),
-looks them up in config.json's `review_routing` and `surface_reviewers` tables, and
-records the result in job.json with `job agents`. Prints the agent set.
+looks them up in the `review_routing` and `surface_reviewers` tables of the
+run's model config, and records the result in job.json with `job agents`.
+Prints the agent set.
 
-`deliverable_surfaces` adds surfaces by deliverable, whatever intake wrote: a
-job that delivers SQL or data files always gets the reviewers for them.
-Routed reviewers named in `advisory_reviewers` are recorded as advisory: they
-review every round, but their CHANGES never send the job back or hold it from
-approval.
+The run's kind is its lease's: a T3 run reads factory/t3-config.json, any other
+factory/cc-config.json (Claude Code's own agents). With no lease, as in a
+person's terminal, it is the kind config.json `execution` makes a run by
+default; --native or --t3 names it whatever those say. A job is routed from that
+one file. A T3 run's job has `agents.kind` `t3`; a native run's has no `kind`,
+as before the two had a file each.
 
-An entry is a model name, or `{"model": ..., "effort": ..., "t3": ...}`. Models
-go in `agents.reviewers`; the effort of reviewers whose entry sets one goes in
-`agents.effort`, which is left out when none does. The T3 Code target of each
-reviewer that has one goes in `agents.t3`, resolved, so a later config.json
-edit doesn't change what the job's reviews run on. Every entry in both tables
-is checked before anything is recorded (factory/lib/routing.py).
+`deliverable_surfaces` (config.json) adds surfaces by deliverable, whatever
+intake wrote: a job that delivers SQL or data files always gets the reviewers
+for them. Routed reviewers named in the file's `advisory_reviewers` are
+recorded as advisory: they review every round, but their CHANGES never send
+the job back or hold it from approval.
+
+An entry is the name of a target in the file's `model_targets`. Each
+reviewer's model goes in `agents.reviewers`. A native job's efforts go in
+`agents.effort`, which is left out when no target sets one. A T3 job's targets
+go in `agents.t3`, resolved, so a later edit to the file doesn't change what
+the job's reviews run on. Every entry in the file is checked before anything
+is recorded (factory/lib/routing.py).
+
+A job that a run of the other kind routed belongs to that kind, and a run
+doesn't start its agents. Routing it again, under this run's lease, moves it:
+its reviewers become the ones this run's file gives. That is refused while an
+agent of the job is at work.
 """
 
 import json
@@ -53,9 +66,14 @@ def die(msg):
 
 
 def main(argv):
-    if len(argv) != 1:
-        die("usage: route <job-id>")
+    flags = [a for a in argv if a in ("--native", "--t3")]
+    argv = [a for a in argv if a not in flags]
+    if len(argv) != 1 or len(flags) > 1:
+        die("usage: route <job-id> [--native|--t3]")
     job_id = argv[0]
+    problem = routing.old_layout(CONFIG)
+    if problem:
+        die(problem)
     job_bin = str(FACTORY / "bin" / "job")
     # Through this Python: Windows can't run a script by its #! line.
     res = subprocess.run([sys.executable, job_bin, "sync", job_id, "--local"], capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -63,25 +81,29 @@ def main(argv):
         die(res.stderr.strip())
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text(encoding="utf-8"))
     intake = job["intake"] or die(f"{job_id} has no intake.md")
+    kind = flags[0][2:] if flags else routing.run_kind(FACTORY, CONFIG)
     try:
-        routed = routing.routed(CONFIG, intake)
-        targets = routing.reviewer_targets(CONFIG, routed)
+        models = routing.load(FACTORY, kind)
+        routed = models.routed(CONFIG, intake)
     except routing.ConfigError as e:
         die(str(e))
-    reviewers = {r: entry["model"] for r, entry in routed.items()}
+    reviewers = {r: models.model(name) for r, name in routed.items()}
     agents = {"reviewers": reviewers}
-    advisory = [r for r in reviewers if r in CONFIG.get("advisory_reviewers", [])]
+    advisory = [r for r in reviewers if r in models.advisory]
     if advisory:
         agents["advisory"] = advisory
-    effort = {r: entry["effort"] for r, entry in routed.items() if "effort" in entry}
-    if effort:
-        agents["effort"] = effort
-    if targets:
-        agents["t3"] = targets
+    effort = {}
+    if kind == "native":
+        effort = {r: models.effort(name) for r, name in routed.items() if models.effort(name)}
+        if effort:
+            agents["effort"] = effort
+    else:
+        agents.update(kind="t3", t3={r: models.resolve(name) for r, name in routed.items()})
     res = subprocess.run([sys.executable, job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(res.stderr.strip())
-    print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" + (f" ({effort[k]} effort)" if k in effort else "")
+    moved = f" (moved to {routing.RUNS[kind]})" if job["agents"] else ""
+    print(f"{job_id}: reviewers{moved} " + ", ".join(f"{k} {v}" + (f" ({effort[k]} effort)" if k in effort else "")
                                                + (" (advisory)" if k in advisory else "")
                                                for k, v in reviewers.items()))
 

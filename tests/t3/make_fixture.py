@@ -13,7 +13,7 @@ It also adds two harmless probes for a T3 child to use: the skill
 `opal-probe`, for Claude (.claude/skills) and Codex (.agents/skills), and
 `probe/mcp_server.py`, a stdio MCP server with one tool, `opal_echo`.
 
-Its config.json has T3 targets for every role: Claude Opus 5.6 for intake, spec,
+Its t3-config.json has T3 targets for every role: Claude Opus 5.6 for intake, spec,
 build and the UX and UI reviewers, GPT-6.2 Sol for the other reviewers and, with
 more effort, the approver. `--update` copies this checkout's factory
 into a fixture made earlier, and commits and pushes it.
@@ -179,15 +179,19 @@ def install(folder, git_mode):
     config = json.loads((folder / "factory/config.json").read_text(encoding="utf-8"))
     config["protected_paths"].append("factory/reference.json")
     config["concurrency"] = 20  # seeded jobs hold a slot each
-    config["t3_targets"] = TARGETS
-    config["t3_default_reviewer"] = "sol"
-    # agent-browser keeps its session locks in the home folder, which Codex's sandbox can't write to.
-    config["surface_reviewers"]["ui"] = {r: {"model": "sonnet", "t3": "opus"} for r in ("ux", "ui")}
-    config["agent_models"] = {agent: {"t3": "opus"} for agent in ("intake", "spec-writer", "builder")}
-    config["agent_models"]["approver"] = {"t3": "sol-approver"}
     if git_mode:
         config["codehost"] = {"type": "git"}
     write(folder, "factory/config.json", json.dumps(config, indent=2) + "\n")
+    # The T3 run's model config: the tables a native run has (cc-config.json), every reviewer on `sol`.
+    native = json.loads((folder / "factory/cc-config.json").read_text(encoding="utf-8"))
+    models = {"model_targets": TARGETS,
+              "agent_models": dict({agent: "opus" for agent in ("intake", "spec-writer", "builder")}, approver="sol-approver"),
+              **{section: {name: {r: "sol" for r in entries} for name, entries in native[section].items()}
+                 for section in ("review_routing", "surface_reviewers")},
+              "advisory_reviewers": native["advisory_reviewers"]}
+    # agent-browser keeps its session locks in the home folder, which Codex's sandbox can't write to.
+    models["surface_reviewers"]["ui"] = {r: "opus" for r in ("ux", "ui")}
+    write(folder, "factory/t3-config.json", json.dumps(models, indent=2) + "\n")
 
 
 def commit(folder, message):

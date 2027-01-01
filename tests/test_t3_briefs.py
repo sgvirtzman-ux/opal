@@ -65,10 +65,19 @@ check("the native skill still spawns Claude Code's own agents", "Spawn every age
 check("the native builder keeps its stop hook", "gate --hook" in text_of("builder"))
 doc = (REPO / "docs/t3-code.md").read_text(encoding="utf-8")
 check("docs/t3-code.md has the role table the code uses", t3.matrix() in doc)
-example = json.loads("{" + re.search(r"```json\n(\"t3_targets\".*?)```", (REPO / "INSTALL.md").read_text(encoding="utf-8"), re.S).group(1) + "}")
 import routing
-check("INSTALL.md's example is one the code takes", set(routing.t3_targets(example)) == {"opus", "sol", "sol-high"}
-      and routing.default_reviewer(example) == "sol" and set(routing.agent_models(example)) == set(routing.AGENT_MODELS))
+install = (REPO / "INSTALL.md").read_text(encoding="utf-8")
+cc_example, t3_example = (json.loads(block) for block in re.findall(r"```json\n(\{\s*\"model_targets\".*?)```", install, re.S))
+t3_models, cc_models = routing.Models("t3", t3_example), routing.Models("native", cc_example)
+shipped = routing.load(REPO / "factory", "native")
+check("INSTALL.md's t3-config.json is one the code takes, with a target for every role", set(t3_models.targets) == {"opus", "sol", "sol-high"}
+      and set(t3_models.agent_models) == set(routing.AGENT_MODELS) and t3_models.review_routing["high"]["code"] == "sol-high")
+check("INSTALL.md's cc-config.json is one the code takes, and routes as the shipped one does", cc_models.effort("opus-high") == "high"
+      and {s: {n: list(e) for n, e in getattr(cc_models, s).items()} for s in routing.SECTIONS}
+      == {s: {n: list(e) for n, e in getattr(shipped, s).items()} for s in routing.SECTIONS} and cc_models.advisory == shipped.advisory)
+main = json.loads((REPO / "factory/config.json").read_text(encoding="utf-8"))
+check("the shipped config.json holds no model settings, and protects both model configs", routing.old_layout(main) is None
+      and {"factory/cc-config.json", "factory/t3-config.json"} <= set(main["protected_paths"]))
 
 # ---- Needs --------------------------------------------------------------------
 cfg = {"t3_role_needs": {"reviewer-code": {"skills": ["opal-probe"], "mcp": ["opal"]}}}

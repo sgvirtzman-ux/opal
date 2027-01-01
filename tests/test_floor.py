@@ -149,9 +149,9 @@ check("verdict chips use the board's labels", world_short == short, (world_short
 colors = re.findall(r"'([^']+)'", re.search(r"const REPO_COLORS = \[([^\]]*)\]", board).group(1))
 check("repo colors are the board's list", tables["repoColors"] == colors)
 
-config = json.loads(read(FACTORY / "config.json"))
+config = json.loads(read(FACTORY / "cc-config.json"))
 routed = {r for table in (config["review_routing"], config["surface_reviewers"]) for m in table.values() for r in m}
-check("every reviewer config.json routes is in the world's reviewer table", routed <= set(world_short), routed - set(world_short))
+check("every reviewer cc-config.json routes is in the world's reviewer table", routed <= set(world_short), routed - set(world_short))
 
 # Every reviewer has a lens station to stand at, a prop to hold and a motion to make; so does every other role.
 ring = tables["crew"]["ring"]

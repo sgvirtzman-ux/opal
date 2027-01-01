@@ -13,18 +13,7 @@
     "handoff": "factory:ready-for-pr",
     "files_ready": "factory:ready-to-run"
   },
-  "review_routing": {
-    "low":    { "code": "sonnet" },
-    "medium": { "code": "sonnet", "silent-failures": "sonnet" },
-    "high":   { "code": "opus", "silent-failures": "sonnet" }
-  },
-  "surface_reviewers": {
-    "ui": { "ux": "sonnet", "ui": "sonnet" },
-    "security": { "security": "opus" },
-    "db": { "db": "opus" }
-  },
   "deliverable_surfaces": { "files": ["db"], "both": ["db"] },
-  "advisory_reviewers": ["silent-failures", "db"],
   "deliverables": {
     "types": [".sql", ".csv", ".tsv", ".json", ".txt"],
     "max_bytes": 10000000,
@@ -32,7 +21,9 @@
   },
   "protected_paths": [
     "factory/checks.sh",
-    "factory/config.json"
+    "factory/config.json",
+    "factory/cc-config.json",
+    "factory/t3-config.json"
   ],
   "ports": { "base": 5100, "step": 10 },
   "dashboard_port": 8000,

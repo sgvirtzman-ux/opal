@@ -339,7 +339,7 @@ f.job("feedback", j36, stdin="Keep the extra commit and review it.\n")
 check("commit after the gate, in review: feedback sends it to build for round 2",
       f.state(j36)["stage"] == "build" and f.state(j36)["round"] == 2, (f.state(j36)["stage"], f.state(j36)["round"]))
 reviewers = {p.name: p.read_text().split("---")[1] for p in (f.repo / ".claude/agents").glob("reviewer-*.md")}
-check("no reviewer's frontmatter names a model: config.json review_routing sets it", len(reviewers) >= 4
+check("no reviewer's frontmatter names a model: cc-config.json review_routing sets it", len(reviewers) >= 4
       and not [n for n, fm in reviewers.items() if "\nmodel:" in fm], reviewers.keys())
 srv.shutdown()
 
