@@ -4,7 +4,7 @@
 </picture>
 &emsp;&emsp;
 <picture>
-  <img src="docs/assets/pngtree-heart-icon-png-image_1486517.png" alt="loves" height="48" style="vertical-align: top; padding-top: 8px;">
+  <img src="docs/assets/heart_transparent.png" alt="loves" height="48" style="vertical-align: top; padding-top: 8px;">
 </picture>
 &emsp;&emsp;
 <picture>
